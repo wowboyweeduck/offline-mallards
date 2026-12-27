@@ -30,7 +30,10 @@ from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
+WALLPAPERS_DIR = BASE_DIR / "wallpapers"
 CONFIG_PATH = BASE_DIR / "config.json"
+ALLOWED_WALLPAPER_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
+MAX_WALLPAPER_BYTES = 25 * 1024 * 1024  # 25 MB
 
 def get_default_kiwix_dir() -> str:
     if sys.platform == "win32":
@@ -208,6 +211,10 @@ class DuckSearchApp:
             "html_dir": DEFAULT_HTML_DIR,
             "theme": "light",
             "duplicate_label": "Show other results with same name",
+            "home_wallpaper": "",
+            "home_wallpaper_dim": 35,
+            "home_bg_mode": "default",
+            "home_bg_color": "#1e3a5f",
             "port": 8080,
             "kiwix_port": 8081,
             "sources": [
@@ -578,12 +585,28 @@ class DuckSearchApp:
                         item["content_id"] = book["content_id"]
                 sources.append(item)
 
+            wallpaper_name = self.config.get("home_wallpaper", "")
+            wallpaper_url = ""
+            if wallpaper_name and (WALLPAPERS_DIR / wallpaper_name).is_file():
+                wallpaper_url = f"/wallpapers/{urllib.parse.quote(wallpaper_name)}"
+            bg_mode = self.config.get("home_bg_mode")
+            if bg_mode not in ("default", "image", "color"):
+                bg_mode = "image" if wallpaper_url else "default"
+            if bg_mode == "image" and not wallpaper_url:
+                bg_mode = "default"
+            bg_color = self.config.get("home_bg_color", "#1e3a5f")
+
             return {
                 "config": {
                     "kiwix_dir": self.config["kiwix_dir"],
                     "html_dir": self.config["html_dir"],
                     "theme": self.config.get("theme", "light"),
                     "duplicate_label": self.config.get("duplicate_label", "Show other results with same name"),
+                    "home_wallpaper": wallpaper_name if wallpaper_url else "",
+                    "home_wallpaper_url": wallpaper_url,
+                    "home_wallpaper_dim": int(self.config.get("home_wallpaper_dim", 35)),
+                    "home_bg_mode": bg_mode,
+                    "home_bg_color": bg_color,
                     "port": self.config.get("port", 8080),
                     "kiwix_port": self.config.get("kiwix_port", 8081),
                 },
@@ -619,6 +642,26 @@ class DuckSearchApp:
                     if key == "duplicate_label" and not val:
                         val = "Show other results with same name"
                     self.config[key] = val
+
+            if "home_wallpaper_dim" in payload:
+                try:
+                    dim = int(payload["home_wallpaper_dim"])
+                    self.config["home_wallpaper_dim"] = max(0, min(80, dim))
+                except (TypeError, ValueError):
+                    pass
+
+            if "home_bg_mode" in payload and payload["home_bg_mode"] in ("default", "image", "color"):
+                self.config["home_bg_mode"] = payload["home_bg_mode"]
+
+            if "home_bg_color" in payload and isinstance(payload["home_bg_color"], str):
+                color_val = payload["home_bg_color"].strip()
+                if re.fullmatch(r"#[0-9a-fA-F]{6}", color_val):
+                    self.config["home_bg_color"] = color_val.lower()
+                else:
+                    m = re.fullmatch(r"rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)", color_val, re.IGNORECASE)
+                    if m:
+                        r, g, b = (max(0, min(255, int(v))) for v in m.groups())
+                        self.config["home_bg_color"] = f"#{r:02x}{g:02x}{b:02x}"
 
             if isinstance(payload.get("sources"), list):
                 cleaned: list[dict[str, Any]] = []
@@ -659,6 +702,52 @@ class DuckSearchApp:
             if new_kiwix_dir != old_kiwix_dir or set(new_enabled) != set(old_enabled):
                 self._ensure_kiwix_running(force=True)
 
+            return self.get_public_state()
+
+    def set_home_wallpaper(self, filename: str, raw_bytes: bytes) -> dict[str, Any]:
+        ext = Path(filename).suffix.lower()
+        if ext not in ALLOWED_WALLPAPER_EXTS:
+            raise ValueError("Unsupported image type. Use PNG, JPG, JPEG, WEBP, GIF, BMP, or AVIF.")
+        if not raw_bytes:
+            raise ValueError("Image file is empty.")
+        if len(raw_bytes) > MAX_WALLPAPER_BYTES:
+            raise ValueError("Image is too large (max 25 MB).")
+
+        with self.lock:
+            WALLPAPERS_DIR.mkdir(parents=True, exist_ok=True)
+            old_name = self.config.get("home_wallpaper", "")
+            if old_name:
+                old_path = (WALLPAPERS_DIR / old_name).resolve()
+                try:
+                    old_path.relative_to(WALLPAPERS_DIR.resolve())
+                    if old_path.is_file():
+                        old_path.unlink()
+                except (ValueError, OSError):
+                    pass
+
+            new_name = f"wallpaper_{int(time.time() * 1000)}{ext}"
+            target = WALLPAPERS_DIR / new_name
+            target.write_bytes(raw_bytes)
+            self.config["home_wallpaper"] = new_name
+            self.config["home_bg_mode"] = "image"
+            self._save_config()
+            return self.get_public_state()
+
+    def clear_home_wallpaper(self) -> dict[str, Any]:
+        with self.lock:
+            old_name = self.config.get("home_wallpaper", "")
+            if old_name:
+                old_path = (WALLPAPERS_DIR / old_name).resolve()
+                try:
+                    old_path.relative_to(WALLPAPERS_DIR.resolve())
+                    if old_path.is_file():
+                        old_path.unlink()
+                except (ValueError, OSError):
+                    pass
+            self.config["home_wallpaper"] = ""
+            if self.config.get("home_bg_mode") == "image":
+                self.config["home_bg_mode"] = "default"
+            self._save_config()
             return self.get_public_state()
 
     def _match_score(self, query_norm: str, title_norm: str, extra_text: str = "") -> int:
@@ -939,6 +1028,10 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             rel = urllib.parse.unquote(path[len("/static/") :])
             self._serve_file(STATIC_DIR, rel)
             return
+        if path.startswith("/wallpapers/"):
+            rel = urllib.parse.unquote(path[len("/wallpapers/") :])
+            self._serve_file(WALLPAPERS_DIR, rel)
+            return
         if path.startswith("/html/"):
             rel = urllib.parse.unquote(path[len("/html/") :])
             html_dir = resolve_dir(APP.config["html_dir"])
@@ -982,6 +1075,34 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Invalid JSON"}, status=400)
                 return
             state = APP.update_config(payload)
+            self._send_json(state)
+            return
+
+        if parsed.path == "/api/wallpaper":
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0:
+                self._send_json({"error": "No image data received."}, status=400)
+                return
+            if length > MAX_WALLPAPER_BYTES:
+                self._send_json({"error": "Image is too large (max 25 MB)."}, status=413)
+                return
+            raw_bytes = self.rfile.read(length)
+            raw_name = self.headers.get("X-Filename", "wallpaper.png")
+            filename = urllib.parse.unquote(raw_name)
+            try:
+                state = APP.set_home_wallpaper(filename, raw_bytes)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=400)
+                return
+            self._send_json(state)
+            return
+
+        self.send_error(404, "Not found")
+
+    def do_DELETE(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/wallpaper":
+            state = APP.clear_home_wallpaper()
             self._send_json(state)
             return
 

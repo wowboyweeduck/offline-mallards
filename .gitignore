@@ -1,6 +1,7 @@
 # Local configuration (contains your machine-specific paths and preferences)
 config.json
 server.log
+wallpapers/
 
 # Huge offline archives and media
 *.zim

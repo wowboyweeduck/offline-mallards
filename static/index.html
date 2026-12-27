@@ -66,6 +66,43 @@
         </div>
         <p id="statusLine" class="status-line"></p>
       </div>
+      <div id="wallpaperMenuWrap" class="wallpaper-menu-wrap">
+        <div id="wallpaperPopover" class="wallpaper-popover hidden" role="dialog" aria-label="Home background options">
+          <div class="wp-pop-header">
+            <span>Home Background</span>
+            <button type="button" id="closeWallpaperPopoverBtn" class="wp-pop-close" aria-label="Close">✕</button>
+          </div>
+          <div class="wp-options-grid">
+            <button type="button" id="wpDefaultBtn" class="wp-option-btn">
+              <span class="wp-opt-icon">↩️</span>
+              <span>Default</span>
+            </button>
+            <button type="button" id="wpColorBtn" class="wp-option-btn">
+              <span class="wp-opt-icon">🎨</span>
+              <span>Color</span>
+            </button>
+            <button type="button" id="wpImageBtn" class="wp-option-btn">
+              <span class="wp-opt-icon">🖼️</span>
+              <span>Image</span>
+            </button>
+          </div>
+          <div id="wpColorPanel" class="wp-color-panel hidden">
+            <div class="wp-color-section-label">Built-in Colors</div>
+            <div id="wpSwatchesGrid" class="wp-swatches-grid"></div>
+            <div class="wp-color-section-label">Custom RGB</div>
+            <div class="wp-rgb-row">
+              <span id="wpRgbPreview" class="wp-rgb-preview"></span>
+              <label class="wp-rgb-field"><span>R</span><input id="wpRgbR" type="number" min="0" max="255" value="30" /></label>
+              <label class="wp-rgb-field"><span>G</span><input id="wpRgbG" type="number" min="0" max="255" value="58" /></label>
+              <label class="wp-rgb-field"><span>B</span><input id="wpRgbB" type="number" min="0" max="255" value="95" /></label>
+              <button type="button" id="wpRgbApplyBtn" class="primary-btn wp-rgb-apply">Apply</button>
+            </div>
+          </div>
+        </div>
+        <button type="button" id="homeWallpaperBtn" class="home-wallpaper-fab" title="Customize home background" aria-label="Customize home background">
+          🖼️ <span>Wallpaper</span>
+        </button>
+      </div>
     </section>
 
     <!-- Results View -->
@@ -123,6 +160,26 @@
         </div>
 
         <div class="setting-row">
+          <label>Home Wallpaper</label>
+          <p class="setting-help">Shown only on the Duck Search home screen.</p>
+          <div class="wallpaper-settings">
+            <div id="wallpaperPreview" class="wallpaper-preview">
+              <span class="wallpaper-empty-text">No custom wallpaper</span>
+            </div>
+            <div class="wallpaper-controls">
+              <div class="wallpaper-btn-row">
+                <button type="button" id="chooseWallpaperBtn" class="secondary-btn">Choose Image</button>
+                <button type="button" id="removeWallpaperBtn" class="secondary-btn hidden">Remove</button>
+              </div>
+              <label class="wallpaper-dim-label" for="wallpaperDimInput">
+                Backdrop dim: <span id="wallpaperDimValue">35%</span>
+              </label>
+              <input id="wallpaperDimInput" type="range" min="0" max="80" step="5" value="35" />
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-row">
           <label for="kiwixDirInput">Kiwix Folder Path (.zim files)</label>
           <input id="kiwixDirInput" type="text" class="text-input" placeholder="/home/user/.local/share/kiwix-desktop" />
           <p class="setting-help">Duck Search automatically discovers all <code>.zim</code> files in this folder.</p>
@@ -172,6 +229,7 @@
     <iframe id="viewerFrame" class="viewer-frame" src="about:blank" title="Duck Search Viewer"></iframe>
   </div>
 
+  <input id="wallpaperFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif" class="hidden" />
   <div id="toast" class="toast hidden"></div>
 
   <script src="/static/app.js"></script>
