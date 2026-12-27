@@ -15,9 +15,20 @@ An offline, Google-style search engine that searches your **local HTML folders**
 - `kiwix-serve` (from `kiwix-tools`)
 
 ## Quick Start
+
+### Linux / macOS
+```bash
+./duck.sh
+```
+Or run directly:
 ```bash
 python3 server.py
 ```
+
+### Windows
+Double-click **`duck.bat`** (or run `python server.py` in Command Prompt / PowerShell).
+Make sure **Python 3.10+** and **`kiwix-serve.exe`** (from `kiwix-tools` for Windows) are installed and added to your `PATH`.
+
 Then open `http://127.0.0.1:8080` in your browser and click the ⚙️ gear icon to set your Kiwix folder, `html_files` folder, theme, and source hierarchy.
 
 ## Git & GitHub

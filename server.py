@@ -32,7 +32,16 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 CONFIG_PATH = BASE_DIR / "config.json"
 
-DEFAULT_KIWIX_DIR = "/home/wowboywee/.local/share/kiwix-desktop"
+def get_default_kiwix_dir() -> str:
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            return str(Path(appdata) / "kiwix-desktop")
+        return str(Path.home() / "Documents" / "kiwix")
+    return str(Path.home() / ".local" / "share" / "kiwix-desktop")
+
+
+DEFAULT_KIWIX_DIR = get_default_kiwix_dir()
 DEFAULT_HTML_DIR = str(BASE_DIR / "html_files")
 
 
@@ -407,10 +416,10 @@ class DuckSearchApp:
 
     def _ensure_kiwix_running(self, force: bool = False) -> None:
         with self.lock:
-            kiwix_bin = shutil.which("kiwix-serve")
+            kiwix_bin = shutil.which("kiwix-serve") or shutil.which("kiwix-serve.exe")
             if not kiwix_bin:
                 self._stop_kiwix()
-                self.kiwix_error = "kiwix-serve is not installed or not on PATH."
+                self.kiwix_error = "kiwix-serve is not installed or not on PATH. Install kiwix-tools (kiwix-serve / kiwix-serve.exe) and restart."
                 return
 
             kiwix_dir = resolve_dir(self.config["kiwix_dir"])
