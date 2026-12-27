@@ -36,8 +36,8 @@ Big files (`*.zim`, video folders, and your personal `config.json`) are already 
 To push to a new GitHub repo:
 ```bash
 git add .
-git commit -m "Initial commit: Duck Search v1"
-git remote add origin https://github.com/<your-username>/duck-search.git
+git commit -m "Initial commit: Offline Mallards"
+git remote add origin https://github.com/<your-username>/offline-mallards.git
 git branch -M main
 git push -u origin main
 ```
