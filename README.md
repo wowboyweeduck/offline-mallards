@@ -1,11 +1,14 @@
 # Offline Mallards
 
-An offline, Google-style search engine that searches your **local HTML folders** and **Kiwix `.zim` archives** together—with a customizable **source hierarchy**, **per-file toggles**, and **grouped same-name results**.
+An offline, Google-style search engine and media hub that searches your **local HTML folders** and **Kiwix `.zim` archives** together—plus **DuckTube** for offline videos, customizable **home backgrounds**, **source hierarchy**, **per-file toggles**, and **grouped same-name results**.
 
 ## Features
 - **Local HTML Apps (`html_files/`):** Drop multi-file HTML projects/games into subfolders. Underscores and hyphens become spaces (e.g., `duck_soccer/` shows up as **Duck Soccer** and matches searching `duck soccer`).
 - **Kiwix `.zim` Search:** Automatically discovers `.zim` files in your configured Kiwix folder and runs a local `kiwix-serve` process behind the scenes.
 - **Hierarchy & Deduplication:** Reorder sources from Settings (⚙️). When multiple sources have a result with the same name, only the highest-priority copy appears by default with an expandable toggle underneath (`Show other results with same name`, customizable!).
+- **DuckTube (Offline Video Player):** Open via **`▶ DuckTube`**, `/ducktube`, or `ducktube.com`. Auto-creates `vids/360p/`, `vids/480p/`, and `vids/720p/` (configurable in Settings), tracks total and per-resolution **GB used**, streams with HTTP `206` byte-range seeking, supports matching thumbnails (`.jpg`, `.jpeg`, `.png`, `.webp`), and switches qualities seamlessly when filenames match across folders. Supported formats: `.mp4`, `.webm`, `.mkv`, `.mov`, `.m4v`, `.ogv`.
+- **Custom Home Background:** Click **`Wallpaper`** in the bottom-right corner of the home screen to choose **Default**, **Color** (10 built-in colors or custom RGB `0–255`), or **Image** (stored locally in `wallpapers/`, max 25 MB, with a live **Backdrop dim** slider in Settings).
+- **URL-Style Shortcuts:** Type `<folder>.com` (e.g., `duck_soccer.com`, `ducktube.com`) to jump straight in, or `<topic>.wiki` (e.g., `duck.wiki`) to open the **Wiki Picker**.
 - **Browse Launcher:** Quickly open any local HTML app or Kiwix archive straight from Offline Mallards.
 - **Light / Dark Mode:** Toggle anytime in Settings.
 - **Zero Python dependencies:** Uses only Python's standard library plus `kiwix-serve`.
@@ -32,7 +35,7 @@ Make sure **Python 3.10+** and **`kiwix-serve.exe`** (from `kiwix-tools` for Win
 Then open `http://127.0.0.1:8080` in your browser and click the ⚙️ gear icon to set your Kiwix folder, `html_files` folder, theme, and source hierarchy.
 
 ## Git & GitHub
-Big files (`*.zim`, video folders, and your personal `config.json`) are already excluded in `.gitignore`.
+Big files (`*.zim`, `vids/`, `wallpapers/`, and your personal `config.json`) are already excluded in `.gitignore`.
 To push to a new GitHub repo:
 ```bash
 git add .
