@@ -36,6 +36,7 @@
   const settingsModal = $("settingsModal");
   const kiwixDirInput = $("kiwixDirInput");
   const htmlDirInput = $("htmlDirInput");
+  const vidsDirInput = $("vidsDirInput");
   const duplicateLabelInput = $("duplicateLabelInput");
   const sourcesList = $("sourcesList");
   const kiwixNotice = $("kiwixNotice");
@@ -554,6 +555,7 @@
 
     kiwixDirInput.value = appState.config.kiwix_dir;
     htmlDirInput.value = appState.config.html_dir;
+    vidsDirInput.value = appState.config.vids_dir || "";
     duplicateLabelInput.value = appState.config.duplicate_label;
     const dim = Number(appState.config.home_wallpaper_dim ?? 35);
     wallpaperDimInput.value = String(dim);
@@ -586,6 +588,7 @@
         theme: draftTheme,
         kiwix_dir: kiwixDirInput.value.trim(),
         html_dir: htmlDirInput.value.trim(),
+        vids_dir: vidsDirInput.value.trim(),
         duplicate_label: duplicateLabelInput.value.trim(),
         home_wallpaper_dim: Number(wallpaperDimInput.value),
         sources: draftSources.map((s) => ({

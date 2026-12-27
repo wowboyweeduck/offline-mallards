@@ -25,6 +25,9 @@
       </form>
     </div>
     <div class="topbar-right">
+      <a href="/ducktube" id="ducktubeNavBtn" class="ghost-btn" title="Open DuckTube offline videos" style="text-decoration:none;">
+        ▶ DuckTube
+      </a>
       <button id="browseBtn" class="ghost-btn" title="Browse HTML apps and Kiwix files">
         Browse
       </button>
@@ -63,6 +66,7 @@
         <div class="hero-actions">
           <button id="homeSubmitBtn" class="primary-btn">Offline Mallards</button>
           <button id="homeBrowseBtn" class="secondary-btn">Browse HTML &amp; Kiwix</button>
+          <a href="/ducktube" class="secondary-btn" style="text-decoration:none;">▶ DuckTube</a>
         </div>
         <p id="statusLine" class="status-line"></p>
       </div>
@@ -189,6 +193,12 @@
           <label for="htmlDirInput">HTML Files Folder Path</label>
           <input id="htmlDirInput" type="text" class="text-input" placeholder="./html_files" />
           <p class="setting-help">Each subfolder becomes a searchable result (underscores turn into spaces, e.g. <code>duck_soccer</code> → Duck Soccer).</p>
+        </div>
+
+        <div class="setting-row">
+          <label for="vidsDirInput">DuckTube Videos Folder Path</label>
+          <input id="vidsDirInput" type="text" class="text-input" placeholder="./vids" />
+          <p class="setting-help">Automatically creates <code>360p/</code>, <code>480p/</code>, and <code>720p/</code> subfolders inside and tracks total GB used.</p>
         </div>
 
         <div class="setting-row">

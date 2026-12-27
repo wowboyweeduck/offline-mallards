@@ -46,6 +46,10 @@ def get_default_kiwix_dir() -> str:
 
 DEFAULT_KIWIX_DIR = get_default_kiwix_dir()
 DEFAULT_HTML_DIR = str(BASE_DIR / "html_files")
+DEFAULT_VIDS_DIR = str(BASE_DIR / "vids")
+DUCKTUBE_RESOLUTIONS = ("360p", "480p", "720p")
+VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".ogv"}
+THUMB_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 
 
 def humanize_name(raw: str) -> str:
@@ -83,6 +87,11 @@ def format_bytes(num_bytes: int) -> str:
             return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
         size /= 1024
     return f"{num_bytes} B"
+
+
+def format_gb(num_bytes: int) -> str:
+    gb = num_bytes / (1024 ** 3)
+    return f"{gb:.2f} GB"
 
 
 def default_zim_sort_key(filename: str) -> tuple[int, str]:
@@ -202,6 +211,7 @@ class DuckSearchApp:
         self.kiwix_running_key: tuple[Any, ...] = ()
         self._kiwix_enabled_paths: list[str] = []
         self.config: dict[str, Any] = self._load_config()
+        self.ensure_vids_dirs()
         self.sync_sources()
         self._ensure_kiwix_running(force=True)
 
@@ -209,6 +219,7 @@ class DuckSearchApp:
         return {
             "kiwix_dir": DEFAULT_KIWIX_DIR,
             "html_dir": DEFAULT_HTML_DIR,
+            "vids_dir": DEFAULT_VIDS_DIR,
             "theme": "light",
             "duplicate_label": "Show other results with same name",
             "home_wallpaper": "",
@@ -240,6 +251,124 @@ class DuckSearchApp:
 
     def _save_config(self) -> None:
         CONFIG_PATH.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
+
+    def ensure_vids_dirs(self) -> Path:
+        vids_dir = resolve_dir(self.config.get("vids_dir", DEFAULT_VIDS_DIR))
+        try:
+            vids_dir.mkdir(parents=True, exist_ok=True)
+            for res in DUCKTUBE_RESOLUTIONS:
+                (vids_dir / res).mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"[warn] Could not create DuckTube folders in {vids_dir}: {exc}", file=sys.stderr)
+        return vids_dir
+
+    def discover_videos(self, query: str = "") -> dict[str, Any]:
+        vids_dir = self.ensure_vids_dirs()
+        res_stats: dict[str, dict[str, Any]] = {}
+        grouped: dict[str, dict[str, Any]] = {}
+        total_bytes = 0
+
+        # Pre-index root thumbnails
+        root_thumbs: dict[str, str] = {}
+        if vids_dir.is_dir():
+            for child in vids_dir.iterdir():
+                if child.is_file() and child.suffix.lower() in THUMB_EXTS:
+                    root_thumbs[normalize_title(child.stem)] = "/media/_root/" + urllib.parse.quote(child.name)
+
+        for res in DUCKTUBE_RESOLUTIONS:
+            res_dir = vids_dir / res
+            res_bytes = 0
+            res_count = 0
+            res_thumbs: dict[str, str] = {}
+
+            if res_dir.is_dir():
+                for child in res_dir.iterdir():
+                    if child.is_file() and child.suffix.lower() in THUMB_EXTS:
+                        res_thumbs[normalize_title(child.stem)] = f"/media/{res}/" + urllib.parse.quote(child.name)
+
+                for child in sorted(res_dir.iterdir(), key=lambda p: p.name.lower()):
+                    if not child.is_file() or child.name.startswith("."):
+                        continue
+                    if child.suffix.lower() not in VIDEO_EXTS:
+                        continue
+                    try:
+                        size = child.stat().st_size
+                        mtime = child.stat().st_mtime
+                    except OSError:
+                        size = 0
+                        mtime = 0.0
+
+                    res_bytes += size
+                    res_count += 1
+                    total_bytes += size
+
+                    vid_key = normalize_title(child.stem) or child.stem.lower()
+                    vid_url = f"/media/{res}/" + urllib.parse.quote(child.name)
+                    thumb_url = res_thumbs.get(vid_key) or root_thumbs.get(vid_key) or ""
+
+                    if vid_key not in grouped:
+                        grouped[vid_key] = {
+                            "id": vid_key.replace(" ", "-") or urllib.parse.quote(child.stem),
+                            "title": humanize_name(child.stem),
+                            "stem": child.stem,
+                            "thumb_url": thumb_url,
+                            "qualities": {},
+                            "total_bytes": 0,
+                            "mtime": mtime,
+                        }
+                    entry = grouped[vid_key]
+                    if not entry["thumb_url"] and thumb_url:
+                        entry["thumb_url"] = thumb_url
+                    if mtime > entry["mtime"]:
+                        entry["mtime"] = mtime
+                    entry["qualities"][res] = {
+                        "resolution": res,
+                        "filename": child.name,
+                        "url": vid_url,
+                        "size": size,
+                        "size_label": format_bytes(size),
+                        "gb_label": format_gb(size),
+                    }
+                    entry["total_bytes"] += size
+
+            res_stats[res] = {
+                "resolution": res,
+                "folder": str(res_dir),
+                "count": res_count,
+                "bytes": res_bytes,
+                "size_label": format_bytes(res_bytes),
+                "gb_label": format_gb(res_bytes),
+            }
+
+        videos = list(grouped.values())
+        for v in videos:
+            avail = [r for r in DUCKTUBE_RESOLUTIONS if r in v["qualities"]]
+            v["available_resolutions"] = avail
+            v["default_resolution"] = avail[-1] if avail else ""
+            v["total_size_label"] = format_bytes(v["total_bytes"])
+            v["total_gb_label"] = format_gb(v["total_bytes"])
+
+        videos.sort(key=lambda v: (-v["mtime"], v["title"].lower()))
+
+        q_norm = normalize_title(query)
+        if q_norm:
+            q_words = q_norm.split()
+            videos = [
+                v for v in videos
+                if all(w in f"{normalize_title(v['title'])} {v['stem'].lower()}" for w in q_words)
+            ]
+
+        return {
+            "vids_dir": str(vids_dir),
+            "videos": videos,
+            "storage": {
+                "total_bytes": total_bytes,
+                "total_size_label": format_bytes(total_bytes),
+                "total_gb_label": format_gb(total_bytes),
+                "total_videos": len(grouped),
+                "resolutions": res_stats,
+            },
+        }
 
     def discover_zim_files(self) -> list[dict[str, Any]]:
         kiwix_dir = resolve_dir(self.config["kiwix_dir"])
@@ -600,6 +729,7 @@ class DuckSearchApp:
                 "config": {
                     "kiwix_dir": self.config["kiwix_dir"],
                     "html_dir": self.config["html_dir"],
+                    "vids_dir": self.config.get("vids_dir", DEFAULT_VIDS_DIR),
                     "theme": self.config.get("theme", "light"),
                     "duplicate_label": self.config.get("duplicate_label", "Show other results with same name"),
                     "home_wallpaper": wallpaper_name if wallpaper_url else "",
@@ -634,7 +764,7 @@ class DuckSearchApp:
                 if s.get("type") == "zim" and s.get("enabled")
             ]
 
-            for key in ("kiwix_dir", "html_dir", "theme", "duplicate_label"):
+            for key in ("kiwix_dir", "html_dir", "vids_dir", "theme", "duplicate_label"):
                 if key in payload and isinstance(payload[key], str):
                     val = payload[key].strip()
                     if key == "theme" and val not in ("light", "dark"):
@@ -642,6 +772,9 @@ class DuckSearchApp:
                     if key == "duplicate_label" and not val:
                         val = "Show other results with same name"
                     self.config[key] = val
+
+            if "vids_dir" in payload:
+                self.ensure_vids_dirs()
 
             if "home_wallpaper_dim" in payload:
                 try:
@@ -863,6 +996,14 @@ class DuckSearchApp:
         if low.endswith(".com"):
             name = stripped[:-4].strip()
             norm = normalize_title(name)
+            if norm in ("ducktube", "duck tube"):
+                return {
+                    "type": "html_redirect",
+                    "raw": cleaned,
+                    "name": "DuckTube",
+                    "folder": "ducktube",
+                    "url": "/ducktube",
+                }
             for app in self.discover_html_apps():
                 if (
                     app["folder"].lower() == name.lower()
@@ -1017,12 +1158,104 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _serve_media_range(self, base_dir: Path, rel_path: str) -> None:
+        target = (base_dir / rel_path).resolve()
+        try:
+            target.relative_to(base_dir.resolve())
+        except ValueError:
+            self.send_error(403, "Forbidden")
+            return
+        if not target.is_file():
+            self.send_error(404, "Not found")
+            return
+
+        file_size = target.stat().st_size
+        ctype, _ = mimetypes.guess_type(str(target))
+        if not ctype:
+            ctype = "application/octet-stream"
+
+        range_header = self.headers.get("Range")
+        start = 0
+        end = file_size - 1
+        status = 200
+
+        if range_header and range_header.startswith("bytes=") and file_size > 0:
+            range_spec = range_header[len("bytes=") :].split(",", 1)[0].strip()
+            if "-" in range_spec:
+                start_s, end_s = range_spec.split("-", 1)
+                try:
+                    if start_s == "":
+                        suffix_len = int(end_s)
+                        start = max(0, file_size - suffix_len)
+                        end = file_size - 1
+                    else:
+                        start = int(start_s)
+                        end = int(end_s) if end_s else file_size - 1
+                except ValueError:
+                    self.send_error(416, "Range Not Satisfiable")
+                    return
+                if start >= file_size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.end_headers()
+                    return
+                end = min(end, file_size - 1)
+                status = 206
+
+        length = max(0, end - start + 1) if file_size > 0 else 0
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.end_headers()
+
+        if length == 0:
+            return
+        remaining = length
+        try:
+            with target.open("rb") as fh:
+                fh.seek(start)
+                while remaining > 0:
+                    chunk = fh.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
         if path == "/" or path == "/index.html":
             self._serve_file(STATIC_DIR, "index.html")
+            return
+        if path == "/ducktube" or path == "/ducktube/":
+            self._serve_file(STATIC_DIR, "ducktube.html")
+            return
+        if path.startswith("/media/"):
+            rel = urllib.parse.unquote(path[len("/media/") :])
+            parts = rel.split("/", 1)
+            if len(parts) != 2:
+                self.send_error(404, "Not found")
+                return
+            bucket, filename = parts
+            vids_dir = APP.ensure_vids_dirs()
+            if bucket == "_root":
+                self._serve_media_range(vids_dir, filename)
+                return
+            if bucket in DUCKTUBE_RESOLUTIONS:
+                self._serve_media_range(vids_dir / bucket, filename)
+                return
+            self.send_error(404, "Not found")
+            return
+        if path == "/api/ducktube":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = qs.get("q", [""])[0]
+            self._send_json(APP.discover_videos(q))
             return
         if path.startswith("/static/"):
             rel = urllib.parse.unquote(path[len("/static/") :])
