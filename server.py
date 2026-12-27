@@ -1,0 +1,1004 @@
+#!/usr/bin/env python3
+"""
+Duck Search - Offline search engine for local HTML folders and Kiwix .zim files.
+Zero external Python dependencies (uses Python stdlib + kiwix-serve).
+"""
+
+from __future__ import annotations
+
+import atexit
+import concurrent.futures
+import html
+import json
+import mimetypes
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+CONFIG_PATH = BASE_DIR / "config.json"
+
+DEFAULT_KIWIX_DIR = "/home/wowboywee/.local/share/kiwix-desktop"
+DEFAULT_HTML_DIR = str(BASE_DIR / "html_files")
+
+
+def humanize_name(raw: str) -> str:
+    """Convert underscores/hyphens to spaces and give a clean display title."""
+    cleaned = re.sub(r"[_\-]+", " ", raw).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not cleaned:
+        return raw
+    return cleaned.title() if cleaned.islower() or cleaned.isupper() else cleaned
+
+
+def friendly_zim_name(filename: str) -> str:
+    """Make a readable label from a Kiwix .zim filename."""
+    stem = filename[:-4] if filename.lower().endswith(".zim") else filename
+    # Strip trailing date like _2026-09
+    stem = re.sub(r"_\d{4}-\d{2}$", "", stem)
+    return humanize_name(stem)
+
+
+def normalize_title(title: str) -> str:
+    """Normalize a result title for same-name grouping across sources."""
+    t = title.strip().lower()
+    # Strip common trailing site suffixes
+    t = re.sub(r"\s+[-–—|]\s+(wikipedia|wiktionary|wikibooks|wikisource|wikiversity|simple wikipedia).*$", "", t)
+    t = re.sub(r"[_\-]+", " ", t)
+    t = re.sub(r"[^\w\s]", "", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
+
+def format_bytes(num_bytes: int) -> str:
+    size = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024
+    return f"{num_bytes} B"
+
+
+def default_zim_sort_key(filename: str) -> tuple[int, str]:
+    low = filename.lower()
+    if "wikipedia_en_top" in low:
+        return (1, low)
+    if "wikipedia_en-simple" in low:
+        return (2, low)
+    if "wikipedia_en_all" in low:
+        return (3, low)
+    if "wikipedia_en_" in low:
+        return (4, low)
+    return (5, low)
+
+
+def resolve_dir(path_str: str) -> Path:
+    p = Path(os.path.expanduser(path_str))
+    if not p.is_absolute():
+        p = (BASE_DIR / p).resolve()
+    return p
+
+
+class HtmlMetaParser(HTMLParser):
+    """Extract <title> and <meta name="description"> from local HTML files."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.in_title = False
+        self.title_parts: list[str] = []
+        self.description = ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t == "title":
+            self.in_title = True
+        elif t == "meta":
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            if attr_map.get("name", "").lower() == "description" and attr_map.get("content"):
+                self.description = attr_map["content"].strip()
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "title":
+            self.in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self.in_title:
+            self.title_parts.append(data)
+
+
+class KiwixSearchParser(HTMLParser):
+    """Parse HTML results returned by kiwix-serve's /search endpoint."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.results: list[dict[str, str]] = []
+        self._in_results = False
+        self._in_li = False
+        self._in_link = False
+        self._in_snippet = False
+        self._snippet_depth = 0
+        self._current: dict[str, str] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        cls = attr_map.get("class", "")
+
+        if tag == "div" and "results" in cls.split():
+            self._in_results = True
+        if tag == "li" and self._in_results:
+            self._in_li = True
+            self._current = {"title": "", "href": "", "snippet": ""}
+        elif self._in_li and tag == "a" and not self._current.get("href"):
+            href = attr_map.get("href", "")
+            if href:
+                self._current["href"] = href
+                self._in_link = True
+        elif self._in_li and tag == "cite":
+            self._in_snippet = True
+            self._snippet_depth = 1
+        elif self._in_li and tag == "div" and ("snippet" in cls.split() or "result-snippet" in cls.split()):
+            self._in_snippet = True
+            self._snippet_depth = 1
+        elif self._in_snippet and tag in ("div", "cite"):
+            self._snippet_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._in_link and tag == "a":
+            self._in_link = False
+        elif self._in_snippet and tag in ("div", "cite"):
+            self._snippet_depth -= 1
+            if self._snippet_depth <= 0:
+                self._in_snippet = False
+        elif self._in_li and tag == "li":
+            if self._current.get("title") and self._current.get("href"):
+                self._current["title"] = re.sub(r"\s+", " ", html.unescape(self._current["title"])).strip()
+                snippet = re.sub(r"\s+", " ", html.unescape(self._current["snippet"])).strip()
+                if len(snippet) > 260:
+                    snippet = snippet[:257].rstrip() + "..."
+                self._current["snippet"] = snippet
+                self.results.append(self._current)
+            self._in_li = False
+            self._current = {}
+
+    def handle_data(self, data: str) -> None:
+        if self._in_link:
+            self._current["title"] += data
+        elif self._in_snippet:
+            self._current["snippet"] += data
+
+
+class DuckSearchApp:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.kiwix_proc: subprocess.Popen[bytes] | None = None
+        self.kiwix_books: dict[str, dict[str, str]] = {}  # zim_filename -> {content_id, title, summary}
+        self.kiwix_error: str = ""
+        self.kiwix_running_key: tuple[Any, ...] = ()
+        self._kiwix_enabled_paths: list[str] = []
+        self.config: dict[str, Any] = self._load_config()
+        self.sync_sources()
+        self._ensure_kiwix_running(force=True)
+
+    def _default_config(self) -> dict[str, Any]:
+        return {
+            "kiwix_dir": DEFAULT_KIWIX_DIR,
+            "html_dir": DEFAULT_HTML_DIR,
+            "theme": "light",
+            "duplicate_label": "Show other results with same name",
+            "port": 8080,
+            "kiwix_port": 8081,
+            "sources": [
+                {
+                    "id": "local_html",
+                    "type": "html",
+                    "name": "Local HTML Files",
+                    "enabled": True,
+                }
+            ],
+        }
+
+    def _load_config(self) -> dict[str, Any]:
+        defaults = self._default_config()
+        if CONFIG_PATH.exists():
+            try:
+                loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    defaults.update(loaded)
+            except Exception as exc:
+                print(f"[warn] Could not read config.json: {exc}", file=sys.stderr)
+        return defaults
+
+    def _save_config(self) -> None:
+        CONFIG_PATH.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
+
+    def discover_zim_files(self) -> list[dict[str, Any]]:
+        kiwix_dir = resolve_dir(self.config["kiwix_dir"])
+        if not kiwix_dir.exists() or not kiwix_dir.is_dir():
+            return []
+        zims: list[dict[str, Any]] = []
+        for entry in sorted(kiwix_dir.iterdir(), key=lambda p: default_zim_sort_key(p.name)):
+            if entry.is_file() and entry.name.lower().endswith(".zim"):
+                try:
+                    size = entry.stat().st_size
+                except OSError:
+                    size = 0
+                zims.append(
+                    {
+                        "filename": entry.name,
+                        "path": str(entry),
+                        "size": size,
+                        "size_label": format_bytes(size),
+                        "name": friendly_zim_name(entry.name),
+                    }
+                )
+        return zims
+
+    def discover_html_apps(self) -> list[dict[str, Any]]:
+        html_dir = resolve_dir(self.config["html_dir"])
+        if not html_dir.exists() or not html_dir.is_dir():
+            return []
+
+        apps: list[dict[str, Any]] = []
+        for entry in sorted(html_dir.iterdir(), key=lambda p: p.name.lower()):
+            if entry.name.startswith("."):
+                continue
+            if entry.is_dir():
+                entry_file = self._find_entry_html(entry)
+                if not entry_file:
+                    continue
+                rel = entry_file.relative_to(html_dir).as_posix()
+                display_name = humanize_name(entry.name)
+                meta = self._read_html_meta(entry_file)
+                apps.append(
+                    {
+                        "id": entry.name,
+                        "folder": entry.name,
+                        "name": display_name,
+                        "search_name": re.sub(r"[_\-]+", " ", entry.name).lower().strip(),
+                        "entry": rel,
+                        "url": "/html/" + urllib.parse.quote(rel, safe="/"),
+                        "description": meta["description"] or f"Local HTML folder: {entry.name}/",
+                        "page_title": meta["title"],
+                        "is_folder": True,
+                    }
+                )
+            elif entry.is_file() and entry.suffix.lower() in (".html", ".htm"):
+                rel = entry.relative_to(html_dir).as_posix()
+                display_name = humanize_name(entry.stem)
+                meta = self._read_html_meta(entry)
+                apps.append(
+                    {
+                        "id": entry.name,
+                        "folder": entry.name,
+                        "name": display_name,
+                        "search_name": re.sub(r"[_\-]+", " ", entry.stem).lower().strip(),
+                        "entry": rel,
+                        "url": "/html/" + urllib.parse.quote(rel, safe="/"),
+                        "description": meta["description"] or f"Local HTML file: {entry.name}",
+                        "page_title": meta["title"],
+                        "is_folder": False,
+                    }
+                )
+        return apps
+
+    def _find_entry_html(self, folder: Path) -> Path | None:
+        # Prefer index.html at the root of the folder
+        for child in folder.iterdir():
+            if child.is_file() and child.name.lower() == "index.html":
+                return child
+        # Fallback to first .html/.htm at root level
+        htmls = sorted(
+            [c for c in folder.iterdir() if c.is_file() and c.suffix.lower() in (".html", ".htm")],
+            key=lambda p: p.name.lower(),
+        )
+        if htmls:
+            return htmls[0]
+        # Fallback to nested index.html or first html file
+        nested = sorted(
+            [p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in (".html", ".htm")],
+            key=lambda p: (0 if p.name.lower() == "index.html" else 1, p.as_posix().lower()),
+        )
+        return nested[0] if nested else None
+
+    def _read_html_meta(self, path: Path) -> dict[str, str]:
+        parser = HtmlMetaParser()
+        try:
+            content = path.read_text(encoding="utf-8", errors="ignore")[:65536]
+            parser.feed(content)
+        except Exception:
+            pass
+        title = re.sub(r"\s+", " ", "".join(parser.title_parts)).strip()
+        desc = re.sub(r"\s+", " ", parser.description).strip()
+        return {"title": title, "description": desc}
+
+    def sync_sources(self) -> None:
+        """Keep config['sources'] synchronized with discovered .zim files and local HTML."""
+        with self.lock:
+            zims = self.discover_zim_files()
+            zim_map = {z["filename"]: z for z in zims}
+
+            existing_sources = self.config.get("sources", [])
+            new_sources: list[dict[str, Any]] = []
+            seen_ids: set[str] = set()
+
+            for src in existing_sources:
+                sid = src.get("id", "")
+                if sid == "local_html" and src.get("type") == "html":
+                    new_sources.append(
+                        {
+                            "id": "local_html",
+                            "type": "html",
+                            "name": "Local HTML Files",
+                            "enabled": bool(src.get("enabled", True)),
+                        }
+                    )
+                    seen_ids.add(sid)
+                elif src.get("type") == "zim":
+                    fname = src.get("filename") or sid
+                    if fname in zim_map and fname not in seen_ids:
+                        new_sources.append(
+                            {
+                                "id": fname,
+                                "type": "zim",
+                                "filename": fname,
+                                "name": zim_map[fname]["name"],
+                                "size_label": zim_map[fname]["size_label"],
+                                "enabled": bool(src.get("enabled", True)),
+                            }
+                        )
+                        seen_ids.add(fname)
+
+            if "local_html" not in seen_ids:
+                new_sources.insert(
+                    0,
+                    {
+                        "id": "local_html",
+                        "type": "html",
+                        "name": "Local HTML Files",
+                        "enabled": True,
+                    },
+                )
+
+            for z in zims:
+                fname = z["filename"]
+                if fname not in seen_ids:
+                    new_sources.append(
+                        {
+                            "id": fname,
+                            "type": "zim",
+                            "filename": fname,
+                            "name": z["name"],
+                            "size_label": z["size_label"],
+                            "enabled": True,
+                        }
+                    )
+                    seen_ids.add(fname)
+
+            self.config["sources"] = new_sources
+            self._save_config()
+
+    def _stop_kiwix(self) -> None:
+        if self.kiwix_proc and self.kiwix_proc.poll() is None:
+            try:
+                self.kiwix_proc.terminate()
+                self.kiwix_proc.wait(timeout=3)
+            except Exception:
+                try:
+                    self.kiwix_proc.kill()
+                except Exception:
+                    pass
+        self.kiwix_proc = None
+        self.kiwix_books = {}
+        self.kiwix_running_key = ()
+
+    def _ensure_kiwix_running(self, force: bool = False) -> None:
+        with self.lock:
+            kiwix_bin = shutil.which("kiwix-serve")
+            if not kiwix_bin:
+                self._stop_kiwix()
+                self.kiwix_error = "kiwix-serve is not installed or not on PATH."
+                return
+
+            kiwix_dir = resolve_dir(self.config["kiwix_dir"])
+            enabled_zims: list[str] = []
+            for src in self.config.get("sources", []):
+                if src.get("type") == "zim" and src.get("enabled", True):
+                    p = kiwix_dir / src["filename"]
+                    if p.is_file():
+                        enabled_zims.append(str(p))
+
+            key = (int(self.config.get("kiwix_port", 8081)), tuple(enabled_zims))
+            if not force and key == self.kiwix_running_key and self.kiwix_proc and self.kiwix_proc.poll() is None:
+                return
+
+            self._stop_kiwix()
+            self.kiwix_error = ""
+
+            if not enabled_zims:
+                self.kiwix_running_key = key
+                return
+
+            port = str(self.config.get("kiwix_port", 8081))
+            cmd = [
+                kiwix_bin,
+                "--address",
+                "127.0.0.1",
+                "--port",
+                port,
+                "--threads",
+                "12",
+                "--nodatealiases",
+                *enabled_zims,
+            ]
+            try:
+                self.kiwix_proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                )
+                self.kiwix_running_key = key
+                self._kiwix_enabled_paths = list(enabled_zims)
+            except Exception as exc:
+                self.kiwix_error = f"Failed to start kiwix-serve: {exc}"
+                return
+
+            # Wait briefly for kiwix-serve catalog to become ready
+            base = f"http://127.0.0.1:{port}"
+            catalog_url = f"{base}/catalog/v2/entries"
+            ready = False
+            for _ in range(40):
+                if self.kiwix_proc.poll() is not None:
+                    err = (self.kiwix_proc.stderr.read() or b"").decode("utf-8", errors="ignore").strip()
+                    self.kiwix_error = err or "kiwix-serve exited unexpectedly."
+                    return
+                try:
+                    with urllib.request.urlopen(catalog_url, timeout=1.0) as resp:
+                        xml_bytes = resp.read()
+                    self._parse_kiwix_catalog(xml_bytes, enabled_zims)
+                    ready = True
+                    break
+                except Exception:
+                    time.sleep(0.25)
+
+            if not ready:
+                self.kiwix_error = "kiwix-serve started, still loading archives (try searching again in a moment)."
+
+    def _parse_kiwix_catalog(self, xml_bytes: bytes, enabled_paths: list[str]) -> None:
+        root = ET.fromstring(xml_bytes)
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        books: dict[str, dict[str, str]] = {}
+
+        # Fallback map by stem matching since Atom catalog doesn't expose raw file path directly
+        stem_to_filename = {}
+        for path_str in enabled_paths:
+            fname = Path(path_str).name
+            stem = fname[:-4] if fname.lower().endswith(".zim") else fname
+            no_date = re.sub(r"_\d{4}-\d{2}$", "", stem)
+            stem_to_filename[stem.lower()] = fname
+            stem_to_filename[no_date.lower()] = fname
+
+        for entry in root.findall("atom:entry", ns):
+            title_el = entry.find("atom:title", ns)
+            summary_el = entry.find("atom:summary", ns)
+            name_el = entry.find("atom:name", ns)
+            content_id = ""
+            for link in entry.findall("atom:link", ns):
+                href = link.attrib.get("href", "")
+                if href.startswith("/content/"):
+                    content_id = href[len("/content/") :].strip("/")
+                    break
+            if not content_id:
+                continue
+
+            book_title = (title_el.text or content_id).strip() if title_el is not None else content_id
+            book_summary = (summary_el.text or "").strip() if summary_el is not None else ""
+            book_name_attr = (name_el.text or "").strip() if name_el is not None else ""
+
+            matched_fname = None
+            cid_low = content_id.lower()
+            no_date_cid = re.sub(r"_\d{4}-\d{2}$", "", cid_low)
+            if cid_low in stem_to_filename:
+                matched_fname = stem_to_filename[cid_low]
+            elif no_date_cid in stem_to_filename:
+                matched_fname = stem_to_filename[no_date_cid]
+            elif book_name_attr.lower() in stem_to_filename:
+                matched_fname = stem_to_filename[book_name_attr.lower()]
+            else:
+                # Best-effort match against filename prefixes
+                for stem, fname in stem_to_filename.items():
+                    if cid_low.startswith(stem) or stem.startswith(no_date_cid):
+                        matched_fname = fname
+                        break
+
+            if matched_fname:
+                books[matched_fname] = {
+                    "content_id": content_id,
+                    "title": book_title,
+                    "summary": book_summary,
+                    "url": f"http://127.0.0.1:{self.config.get('kiwix_port', 8081)}/content/{urllib.parse.quote(content_id)}/",
+                }
+        self.kiwix_books = books
+
+    def _maybe_refresh_kiwix_catalog(self) -> None:
+        """If kiwix-serve is running but catalog wasn't ready yet, retry once."""
+        with self.lock:
+            if not self.kiwix_proc or self.kiwix_proc.poll() is not None:
+                return
+            if self.kiwix_books or not self._kiwix_enabled_paths:
+                return
+            port = str(self.config.get("kiwix_port", 8081))
+            catalog_url = f"http://127.0.0.1:{port}/catalog/v2/entries"
+            try:
+                with urllib.request.urlopen(catalog_url, timeout=1.5) as resp:
+                    xml_bytes = resp.read()
+                self._parse_kiwix_catalog(xml_bytes, self._kiwix_enabled_paths)
+                if self.kiwix_books:
+                    self.kiwix_error = ""
+            except Exception:
+                pass
+
+    def get_public_state(self) -> dict[str, Any]:
+        self._maybe_refresh_kiwix_catalog()
+        with self.lock:
+            zims = self.discover_zim_files()
+            total_zim_bytes = sum(z["size"] for z in zims)
+            html_apps = self.discover_html_apps()
+            sources = []
+            for idx, src in enumerate(self.config.get("sources", [])):
+                item = dict(src)
+                item["priority"] = idx + 1
+                if item.get("type") == "zim":
+                    book = self.kiwix_books.get(item.get("filename", ""))
+                    if book:
+                        item["book_title"] = book["title"]
+                        item["open_url"] = book["url"]
+                        item["content_id"] = book["content_id"]
+                sources.append(item)
+
+            return {
+                "config": {
+                    "kiwix_dir": self.config["kiwix_dir"],
+                    "html_dir": self.config["html_dir"],
+                    "theme": self.config.get("theme", "light"),
+                    "duplicate_label": self.config.get("duplicate_label", "Show other results with same name"),
+                    "port": self.config.get("port", 8080),
+                    "kiwix_port": self.config.get("kiwix_port", 8081),
+                },
+                "sources": sources,
+                "html_apps": html_apps,
+                "stats": {
+                    "zim_count": len(zims),
+                    "enabled_zim_count": sum(1 for s in sources if s.get("type") == "zim" and s.get("enabled")),
+                    "zim_total_size": format_bytes(total_zim_bytes),
+                    "html_app_count": len(html_apps),
+                },
+                "kiwix": {
+                    "running": bool(self.kiwix_proc and self.kiwix_proc.poll() is None),
+                    "error": self.kiwix_error,
+                    "port": self.config.get("kiwix_port", 8081),
+                },
+            }
+
+    def update_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            old_kiwix_dir = self.config.get("kiwix_dir")
+            old_enabled = [
+                s.get("filename")
+                for s in self.config.get("sources", [])
+                if s.get("type") == "zim" and s.get("enabled")
+            ]
+
+            for key in ("kiwix_dir", "html_dir", "theme", "duplicate_label"):
+                if key in payload and isinstance(payload[key], str):
+                    val = payload[key].strip()
+                    if key == "theme" and val not in ("light", "dark"):
+                        continue
+                    if key == "duplicate_label" and not val:
+                        val = "Show other results with same name"
+                    self.config[key] = val
+
+            if isinstance(payload.get("sources"), list):
+                cleaned: list[dict[str, Any]] = []
+                for s in payload["sources"]:
+                    if not isinstance(s, dict):
+                        continue
+                    stype = s.get("type")
+                    sid = s.get("id")
+                    if stype == "html" and sid == "local_html":
+                        cleaned.append(
+                            {
+                                "id": "local_html",
+                                "type": "html",
+                                "name": "Local HTML Files",
+                                "enabled": bool(s.get("enabled", True)),
+                            }
+                        )
+                    elif stype == "zim" and sid:
+                        cleaned.append(
+                            {
+                                "id": sid,
+                                "type": "zim",
+                                "filename": s.get("filename") or sid,
+                                "name": s.get("name") or friendly_zim_name(sid),
+                                "enabled": bool(s.get("enabled", True)),
+                            }
+                        )
+                self.config["sources"] = cleaned
+
+            self.sync_sources()
+
+            new_kiwix_dir = self.config.get("kiwix_dir")
+            new_enabled = [
+                s.get("filename")
+                for s in self.config.get("sources", [])
+                if s.get("type") == "zim" and s.get("enabled")
+            ]
+            if new_kiwix_dir != old_kiwix_dir or set(new_enabled) != set(old_enabled):
+                self._ensure_kiwix_running(force=True)
+
+            return self.get_public_state()
+
+    def _match_score(self, query_norm: str, title_norm: str, extra_text: str = "") -> int:
+        """Lower is better (0 = exact match, 1 = prefix, 2 = phrase, 3 = all words, 4 = body/partial)."""
+        if not query_norm:
+            return 4
+        if title_norm == query_norm:
+            return 0
+        if title_norm.startswith(query_norm):
+            return 1
+        if query_norm in title_norm:
+            return 2
+        q_words = query_norm.split()
+        if q_words and all(w in title_norm.split() for w in q_words):
+            return 3
+        if q_words and all(w in (title_norm + " " + extra_text.lower()) for w in q_words):
+            return 4
+        return 5
+
+    def _search_local_html(self, query: str, priority: int) -> list[dict[str, Any]]:
+        q_norm = normalize_title(query)
+        q_words = q_norm.split()
+        results: list[dict[str, Any]] = []
+
+        for app in self.discover_html_apps():
+            title_norm = normalize_title(app["name"])
+            raw_norm = normalize_title(app["folder"])
+            haystack = f"{title_norm} {raw_norm} {app['description']} {app['page_title']}".lower()
+            if not all(w in haystack for w in q_words):
+                continue
+            score = min(
+                self._match_score(q_norm, title_norm, app["description"]),
+                self._match_score(q_norm, raw_norm, app["description"]),
+            )
+            results.append(
+                {
+                    "title": app["name"],
+                    "norm_title": title_norm,
+                    "url": app["url"],
+                    "snippet": app["description"],
+                    "source_id": "local_html",
+                    "source_type": "html",
+                    "source_name": "Local HTML",
+                    "display_path": f"html_files/{app['folder']}",
+                    "priority": priority,
+                    "match_score": score,
+                }
+            )
+        return results
+
+    def _search_single_zim(self, src: dict[str, Any], query: str, priority: int) -> list[dict[str, Any]]:
+        fname = src.get("filename", "")
+        book = self.kiwix_books.get(fname)
+        if not book:
+            return []
+        port = self.config.get("kiwix_port", 8081)
+        content_id = book["content_id"]
+        q_norm = normalize_title(query)
+        params = urllib.parse.urlencode(
+            {
+                "content": content_id,
+                "pattern": query,
+                "start": 0,
+                "pageLength": 15,
+            }
+        )
+        url = f"http://127.0.0.1:{port}/search?{params}"
+        try:
+            with urllib.request.urlopen(url, timeout=12.0) as resp:
+                body = resp.read().decode("utf-8", errors="ignore")
+        except Exception:
+            return []
+
+        parser = KiwixSearchParser()
+        parser.feed(body)
+        results: list[dict[str, Any]] = []
+        source_label = book.get("title") or src.get("name") or friendly_zim_name(fname)
+
+        for item in parser.results:
+            href = item["href"]
+            if href.startswith("/"):
+                full_url = f"http://127.0.0.1:{port}{href}"
+            elif href.startswith("http"):
+                full_url = href
+            else:
+                full_url = f"http://127.0.0.1:{port}/{href.lstrip('/')}"
+            t_norm = normalize_title(item["title"])
+            results.append(
+                {
+                    "title": item["title"],
+                    "norm_title": t_norm,
+                    "url": full_url,
+                    "snippet": item["snippet"],
+                    "source_id": fname,
+                    "source_type": "zim",
+                    "source_name": source_label,
+                    "display_path": fname,
+                    "priority": priority,
+                    "match_score": self._match_score(q_norm, t_norm, item["snippet"]),
+                }
+            )
+        return results
+
+    def resolve_shortcut(self, raw_input: str) -> dict[str, Any]:
+        """Resolve URL-style shortcuts like duck_soccer.com or duck.wiki."""
+        cleaned = raw_input.strip()
+        # Strip optional scheme, www., and trailing slashes/paths
+        stripped = re.sub(r"^https?://", "", cleaned, flags=re.IGNORECASE)
+        stripped = re.sub(r"^www\.", "", stripped, flags=re.IGNORECASE)
+        stripped = stripped.split("/", 1)[0].strip()
+        low = stripped.lower()
+
+        if low.endswith(".com"):
+            name = stripped[:-4].strip()
+            norm = normalize_title(name)
+            for app in self.discover_html_apps():
+                if (
+                    app["folder"].lower() == name.lower()
+                    or app["id"].lower() == name.lower()
+                    or normalize_title(app["name"]) == norm
+                    or normalize_title(app["folder"]) == norm
+                ):
+                    return {
+                        "type": "html_redirect",
+                        "raw": cleaned,
+                        "name": app["name"],
+                        "folder": app["folder"],
+                        "url": app["url"],
+                    }
+            return {
+                "type": "html_not_found",
+                "raw": cleaned,
+                "term": re.sub(r"[_\-]+", " ", name).strip() or name,
+            }
+
+        if low.endswith(".wiki"):
+            term_raw = stripped[:-5].strip()
+            term = re.sub(r"[_\-]+", " ", term_raw).strip()
+            norm = normalize_title(term)
+            self._maybe_refresh_kiwix_catalog()
+
+            with self.lock:
+                zim_sources = [
+                    (idx, dict(s))
+                    for idx, s in enumerate(self.config.get("sources", []))
+                    if s.get("type") == "zim" and s.get("enabled", True)
+                ]
+
+            matches: list[dict[str, Any]] = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+                futures = {
+                    pool.submit(self._search_single_zim, src, term, priority): (priority, src)
+                    for priority, src in zim_sources
+                }
+                for fut in concurrent.futures.as_completed(futures):
+                    try:
+                        items = fut.result()
+                    except Exception:
+                        continue
+                    # Pick exact normalized title match first; ignore non-exact hits for the picker
+                    exact = [it for it in items if it["norm_title"] == norm]
+                    if exact:
+                        matches.append(exact[0])
+
+            matches.sort(key=lambda r: (r["priority"], r["source_name"].lower()))
+            return {
+                "type": "wiki_picker",
+                "raw": cleaned,
+                "term": term or term_raw,
+                "matches": matches,
+            }
+
+        return {"type": "search", "raw": cleaned}
+
+    def search(self, query: str) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        query = query.strip()
+        if not query:
+            return {"query": "", "results": [], "elapsed_ms": 0, "total_raw": 0, "total_grouped": 0}
+
+        self._maybe_refresh_kiwix_catalog()
+        with self.lock:
+            sources = [dict(s) for s in self.config.get("sources", []) if s.get("enabled", True)]
+
+        raw_results: list[dict[str, Any]] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            futures = []
+            for priority, src in enumerate(sources):
+                if src.get("type") == "html":
+                    futures.append(pool.submit(self._search_local_html, query, priority))
+                elif src.get("type") == "zim":
+                    futures.append(pool.submit(self._search_single_zim, src, query, priority))
+            for fut in concurrent.futures.as_completed(futures):
+                try:
+                    raw_results.extend(fut.result())
+                except Exception:
+                    pass
+
+        # Group by normalized title so same-name items collapse under the highest-priority source
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for item in raw_results:
+            key = item["norm_title"] or item["title"].lower()
+            groups.setdefault(key, []).append(item)
+
+        grouped_output: list[dict[str, Any]] = []
+        for items in groups.values():
+            # Inside each same-name group, hierarchy priority strictly wins
+            items.sort(key=lambda r: (r["priority"], r["match_score"]))
+            primary = dict(items[0])
+            primary["other_versions"] = items[1:]
+            grouped_output.append(primary)
+
+        # Rank groups: best match quality first, then hierarchy priority breaks ties
+        grouped_output.sort(key=lambda r: (r["match_score"], r["priority"], r["title"].lower()))
+
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        return {
+            "query": query,
+            "results": grouped_output[:40],
+            "elapsed_ms": elapsed_ms,
+            "total_raw": len(raw_results),
+            "total_grouped": len(grouped_output),
+            "duplicate_label": self.config.get("duplicate_label", "Show other results with same name"),
+        }
+
+
+APP = DuckSearchApp()
+atexit.register(APP._stop_kiwix)
+
+
+class DuckRequestHandler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        # Keep console output quiet except for errors
+        pass
+
+    def _send_json(self, data: Any, status: int = 200) -> None:
+        raw = json.dumps(data).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _serve_file(self, base_dir: Path, rel_path: str) -> None:
+        target = (base_dir / rel_path).resolve()
+        try:
+            target.relative_to(base_dir.resolve())
+        except ValueError:
+            self.send_error(403, "Forbidden")
+            return
+        if target.is_dir():
+            index = target / "index.html"
+            if index.is_file():
+                target = index
+            else:
+                self.send_error(404, "Not found")
+                return
+        if not target.is_file():
+            self.send_error(404, "Not found")
+            return
+
+        ctype, _ = mimetypes.guess_type(str(target))
+        data = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype or "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == "/" or path == "/index.html":
+            self._serve_file(STATIC_DIR, "index.html")
+            return
+        if path.startswith("/static/"):
+            rel = urllib.parse.unquote(path[len("/static/") :])
+            self._serve_file(STATIC_DIR, rel)
+            return
+        if path.startswith("/html/"):
+            rel = urllib.parse.unquote(path[len("/html/") :])
+            html_dir = resolve_dir(APP.config["html_dir"])
+            self._serve_file(html_dir, rel)
+            return
+        if path == "/api/config":
+            APP.sync_sources()
+            self._send_json(APP.get_public_state())
+            return
+        if path == "/api/search":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = qs.get("q", [""])[0]
+            self._send_json(APP.search(q))
+            return
+        if path == "/api/resolve":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw = qs.get("input", [""])[0]
+            self._send_json(APP.resolve_shortcut(raw))
+            return
+        if path == "/api/browse":
+            state = APP.get_public_state()
+            self._send_json(
+                {
+                    "html_apps": state["html_apps"],
+                    "zims": [s for s in state["sources"] if s.get("type") == "zim"],
+                    "stats": state["stats"],
+                }
+            )
+            return
+
+        self.send_error(404, "Not found")
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/config":
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "Invalid JSON"}, status=400)
+                return
+            state = APP.update_config(payload)
+            self._send_json(state)
+            return
+
+        self.send_error(404, "Not found")
+
+
+def main() -> None:
+    port = int(APP.config.get("port", 8080))
+    server = ThreadingHTTPServer(("127.0.0.1", port), DuckRequestHandler)
+    print(f"🦆 Duck Search running at http://127.0.0.1:{port}")
+    if APP.kiwix_error:
+        print(f"[kiwix] {APP.kiwix_error}")
+
+    def handle_sig(signum: int, frame: Any) -> None:
+        APP._stop_kiwix()
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, handle_sig)
+    signal.signal(signal.SIGTERM, handle_sig)
+
+    try:
+        server.serve_forever()
+    finally:
+        APP._stop_kiwix()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

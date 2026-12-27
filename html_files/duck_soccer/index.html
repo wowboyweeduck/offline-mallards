@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="A tiny offline mini-game where you guide a duck to kick a soccer ball into the goal.">
+  <title>Duck Soccer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #14261c;
+      color: #f4f7f5;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 20px;
+    }
+    h1 { font-size: 2rem; letter-spacing: -0.02em; }
+    .hud {
+      display: flex;
+      gap: 20px;
+      font-size: 1rem;
+      background: rgba(255,255,255,0.08);
+      padding: 8px 18px;
+      border-radius: 999px;
+    }
+    canvas {
+      border-radius: 16px;
+      border: 3px solid rgba(255,255,255,0.22);
+      box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+      background: #2e8b57;
+    }
+    .hint { opacity: 0.8; font-size: 0.9rem; }
+    button {
+      background: #fbbf24;
+      color: #1f2937;
+      border: none;
+      border-radius: 999px;
+      padding: 8px 18px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover { background: #fcd34d; }
+  </style>
+</head>
+<body>
+  <h1>🦆⚽ Duck Soccer</h1>
+  <div class="hud">
+    <span>Goals: <strong id="score">0</strong></span>
+    <span id="msg">Kick the ball into the right goal!</span>
+  </div>
+  <canvas id="pitch" width="720" height="400"></canvas>
+  <div class="hint">Use <strong>Arrow keys</strong> or <strong>WASD</strong> to move the duck. Press <strong>R</strong> to reset ball.</div>
+  <button id="resetBtn">Reset Match</button>
+
+  <script>
+    const canvas = document.getElementById('pitch');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const msgEl = document.getElementById('msg');
+
+    const keys = new Set();
+    let score = 0;
+
+    const duck = { x: 180, y: 200, r: 22, speed: 4.5 };
+    const ball = { x: 360, y: 200, r: 14, vx: 0, vy: 0 };
+    const goal = { x: canvas.width - 16, y: 125, w: 16, h: 150 };
+
+    function resetPositions(resetScore = false) {
+      duck.x = 180; duck.y = 200;
+      ball.x = 360; ball.y = 200; ball.vx = 0; ball.vy = 0;
+      if (resetScore) { score = 0; scoreEl.textContent = score; msgEl.textContent = 'Kick the ball into the right goal!'; }
+    }
+
+    window.addEventListener('keydown', e => {
+      keys.add(e.key.toLowerCase());
+      if (e.key.toLowerCase() === 'r') resetPositions(false);
+    });
+    window.addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+    document.getElementById('resetBtn').addEventListener('click', () => resetPositions(true));
+
+    function update() {
+      let dx = 0, dy = 0;
+      if (keys.has('arrowleft') || keys.has('a')) dx -= 1;
+      if (keys.has('arrowright') || keys.has('d')) dx += 1;
+      if (keys.has('arrowup') || keys.has('w')) dy -= 1;
+      if (keys.has('arrowdown') || keys.has('s')) dy += 1;
+      if (dx && dy) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2; }
+
+      duck.x = Math.max(duck.r, Math.min(canvas.width - duck.r - 12, duck.x + dx * duck.speed));
+      duck.y = Math.max(duck.r, Math.min(canvas.height - duck.r, duck.y + dy * duck.speed));
+
+      // Collision duck -> ball
+      const cx = ball.x - duck.x;
+      const cy = ball.y - duck.y;
+      const dist = Math.hypot(cx, cy);
+      const minDist = duck.r + ball.r;
+      if (dist < minDist && dist > 0) {
+        const nx = cx / dist, ny = cy / dist;
+        ball.x = duck.x + nx * minDist;
+        ball.y = duck.y + ny * minDist;
+        ball.vx = nx * 8 + dx * 2;
+        ball.vy = ny * 8 + dy * 2;
+      }
+
+      // Ball physics
+      ball.x += ball.vx;
+      ball.y += ball.vy;
+      ball.vx *= 0.985;
+      ball.vy *= 0.985;
+
+      // Top/bottom bounce
+      if (ball.y - ball.r < 0) { ball.y = ball.r; ball.vy = Math.abs(ball.vy) * 0.85; }
+      if (ball.y + ball.r > canvas.height) { ball.y = canvas.height - ball.r; ball.vy = -Math.abs(ball.vy) * 0.85; }
+      // Left wall bounce
+      if (ball.x - ball.r < 0) { ball.x = ball.r; ball.vx = Math.abs(ball.vx) * 0.85; }
+
+      // Right wall / Goal check
+      if (ball.x + ball.r >= canvas.width - 12) {
+        if (ball.y > goal.y && ball.y < goal.y + goal.h) {
+          score += 1;
+          scoreEl.textContent = score;
+          msgEl.textContent = 'QUACK!! GOAL!';
+          resetPositions(false);
+        } else {
+          ball.x = canvas.width - 12 - ball.r;
+          ball.vx = -Math.abs(ball.vx) * 0.85;
+        }
+      }
+    }
+
+    function draw() {
+      // Field stripes
+      for (let i = 0; i < 9; i++) {
+        ctx.fillStyle = i % 2 === 0 ? '#2f8f5b' : '#297e50';
+        ctx.fillRect(i * 80, 0, 80, canvas.height);
+      }
+
+      // Lines
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(10, 10, canvas.width - 22, canvas.height - 20);
+      ctx.beginPath(); ctx.moveTo(canvas.width / 2, 10); ctx.lineTo(canvas.width / 2, canvas.height - 10); ctx.stroke();
+      ctx.beginPath(); ctx.arc(canvas.width / 2, canvas.height / 2, 55, 0, Math.PI * 2); ctx.stroke();
+
+      // Goal net
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(goal.x, goal.y, goal.w, goal.h);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(goal.x, goal.y, goal.w, goal.h);
+
+      // Duck
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath(); ctx.arc(duck.x, duck.y, duck.r, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f97316';
+      ctx.beginPath(); ctx.moveTo(duck.x + duck.r - 4, duck.y - 6); ctx.lineTo(duck.x + duck.r + 12, duck.y); ctx.lineTo(duck.x + duck.r - 4, duck.y + 6); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#111827';
+      ctx.beginPath(); ctx.arc(duck.x + 8, duck.y - 7, 3.2, 0, Math.PI * 2); ctx.fill();
+
+      // Soccer ball
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#1f2937'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#1f2937';
+      ctx.beginPath(); ctx.arc(ball.x, ball.y, 5, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function loop() {
+      update();
+      draw();
+      requestAnimationFrame(loop);
+    }
+    loop();
+  </script>
+</body>
+</html>

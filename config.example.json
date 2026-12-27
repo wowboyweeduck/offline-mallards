@@ -1,0 +1,16 @@
+{
+  "kiwix_dir": "/path/to/your/kiwix-desktop",
+  "html_dir": "./html_files",
+  "theme": "light",
+  "duplicate_label": "Show other results with same name",
+  "port": 8080,
+  "kiwix_port": 8081,
+  "sources": [
+    {
+      "id": "local_html",
+      "type": "html",
+      "name": "Local HTML Files",
+      "enabled": true
+    }
+  ]
+}

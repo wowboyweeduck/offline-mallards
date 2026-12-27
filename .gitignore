@@ -1,0 +1,23 @@
+# Local configuration (contains your machine-specific paths and preferences)
+config.json
+server.log
+
+# Huge offline archives and media
+*.zim
+*.zim_*
+*.idx
+*.tmp/
+360p/
+480p/
+720p/
+vids/
+
+# Python cache
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

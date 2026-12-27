@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Duck Search</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <!-- Top Bar (always visible) -->
+  <header id="topbar" class="topbar">
+    <div class="topbar-left">
+      <a href="/" id="headerLogo" class="header-logo hidden" aria-label="Duck Search Home">
+        <span class="duck-mark">🦆</span>
+        <span class="brand-text">Duck Search</span>
+      </a>
+      <form id="headerSearchForm" class="header-search-form hidden" autocomplete="off">
+        <input id="headerSearchInput" type="search" placeholder="Search or type duck_soccer.com / duck.wiki..." />
+        <button type="submit" class="icon-btn search-submit" title="Search" aria-label="Search">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <circle cx="11" cy="11" r="7"></circle>
+            <line x1="16.65" y1="16.65" x2="21" y2="21"></line>
+          </svg>
+        </button>
+      </form>
+    </div>
+    <div class="topbar-right">
+      <button id="browseBtn" class="ghost-btn" title="Browse HTML apps and Kiwix files">
+        Browse
+      </button>
+      <button id="themeQuickBtn" class="icon-btn" title="Toggle light / dark mode" aria-label="Toggle theme">
+        <span id="themeQuickIcon">🌙</span>
+      </button>
+      <button id="settingsBtn" class="icon-btn" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="main">
+    <!-- Home View -->
+    <section id="homeView" class="home-view">
+      <div class="hero">
+        <div class="hero-logo">
+          <span class="hero-duck">🦆</span>
+          <h1 class="hero-title">
+            <span class="c1">D</span><span class="c2">u</span><span class="c3">c</span><span class="c4">k</span>
+            <span class="space"> </span>
+            <span class="c5">S</span><span class="c1">e</span><span class="c3">a</span><span class="c2">r</span><span class="c4">c</span><span class="c5">h</span>
+          </h1>
+        </div>
+        <form id="homeSearchForm" class="home-search-form" autocomplete="off">
+          <svg class="search-lead-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <circle cx="11" cy="11" r="7"></circle>
+            <line x1="16.65" y1="16.65" x2="21" y2="21"></line>
+          </svg>
+          <input id="homeSearchInput" type="search" placeholder="Search or try duck_soccer.com or duck.wiki..." autofocus />
+        </form>
+        <div class="hero-actions">
+          <button id="homeSubmitBtn" class="primary-btn">Duck Search</button>
+          <button id="homeBrowseBtn" class="secondary-btn">Browse HTML &amp; Kiwix</button>
+        </div>
+        <p id="statusLine" class="status-line"></p>
+      </div>
+    </section>
+
+    <!-- Results View -->
+    <section id="resultsView" class="results-view hidden">
+      <div id="resultsMeta" class="results-meta"></div>
+      <div id="resultsList" class="results-list"></div>
+    </section>
+
+    <!-- Wiki Picker View -->
+    <section id="wikiPickerView" class="wiki-picker-view hidden">
+      <div class="picker-header">
+        <h2 id="wikiPickerTitle">Choose a wiki</h2>
+        <p id="wikiPickerSub" class="picker-sub"></p>
+      </div>
+      <div id="wikiPickerList" class="picker-list"></div>
+      <div class="picker-actions">
+        <button id="wikiSearchFallbackBtn" class="secondary-btn">Search all results instead</button>
+      </div>
+    </section>
+
+    <!-- Browse View -->
+    <section id="browseView" class="browse-view hidden">
+      <div class="browse-header">
+        <h2>Browse Offline Library</h2>
+        <span id="browseStats" class="pill-badge"></span>
+      </div>
+      <div class="browse-section">
+        <h3>Local HTML Files</h3>
+        <div id="browseHtmlGrid" class="card-grid"></div>
+      </div>
+      <div class="browse-section">
+        <h3>Kiwix Archives (.zim)</h3>
+        <div id="browseZimGrid" class="card-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settingsTitle">Duck Search Settings</h2>
+        <button id="closeSettingsBtn" class="icon-btn" aria-label="Close settings">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-row inline-row">
+          <div>
+            <label for="themeToggle">Appearance</label>
+            <p class="setting-help">Switch between light and dark mode.</p>
+          </div>
+          <div class="theme-segmented">
+            <button type="button" id="themeLightBtn" class="seg-btn">Light</button>
+            <button type="button" id="themeDarkBtn" class="seg-btn">Dark</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <label for="kiwixDirInput">Kiwix Folder Path (.zim files)</label>
+          <input id="kiwixDirInput" type="text" class="text-input" placeholder="/home/user/.local/share/kiwix-desktop" />
+          <p class="setting-help">Duck Search automatically discovers all <code>.zim</code> files in this folder.</p>
+        </div>
+
+        <div class="setting-row">
+          <label for="htmlDirInput">HTML Files Folder Path</label>
+          <input id="htmlDirInput" type="text" class="text-input" placeholder="./html_files" />
+          <p class="setting-help">Each subfolder becomes a searchable result (underscores turn into spaces, e.g. <code>duck_soccer</code> → Duck Soccer).</p>
+        </div>
+
+        <div class="setting-row">
+          <label for="duplicateLabelInput">Same-Name Results Button Text</label>
+          <input id="duplicateLabelInput" type="text" class="text-input" placeholder="Show other results with same name" />
+        </div>
+
+        <div class="setting-row">
+          <div class="sources-header">
+            <div>
+              <label>Source Hierarchy &amp; Toggles</label>
+              <p class="setting-help">Top sources win when multiple results share the same name. Drag or use arrows to reorder, and uncheck to hide from search.</p>
+            </div>
+          </div>
+          <div id="sourcesList" class="sources-list"></div>
+        </div>
+
+        <div id="kiwixNotice" class="kiwix-notice hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelSettingsBtn" class="secondary-btn">Cancel</button>
+        <button id="saveSettingsBtn" class="primary-btn">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Built-in Website Viewer (URL bar + iframe) -->
+  <div id="viewerOverlay" class="viewer-overlay hidden">
+    <div class="viewer-bar">
+      <button id="viewerHomeBtn" class="viewer-btn" title="Duck Search Home">🏠</button>
+      <button id="viewerBackBtn" class="viewer-btn" title="Back to Duck Search">←</button>
+      <form id="viewerUrlForm" class="viewer-url-form" autocomplete="off">
+        <input id="viewerUrlInput" type="text" placeholder="Search or enter duck_soccer.com / duck.wiki..." />
+      </form>
+      <a id="viewerExternalBtn" class="viewer-btn" href="#" target="_blank" rel="noopener" title="Open in full tab">↗</a>
+      <button id="viewerCloseBtn" class="viewer-btn" title="Exit website">✕</button>
+    </div>
+    <iframe id="viewerFrame" class="viewer-frame" src="about:blank" title="Duck Search Viewer"></iframe>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

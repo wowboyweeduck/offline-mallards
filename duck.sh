@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -u
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SERVER="$DIR/server.py"
+LOG_FILE="$DIR/server.log"
+URL="http://127.0.0.1:8080"
+
+find_pid() {
+  pgrep -f "python3 $SERVER" | head -n 1
+}
+
+PID="$(find_pid || true)"
+
+echo "=================================="
+echo "  🦆 Duck Search Launcher"
+echo "=================================="
+if [ -n "$PID" ]; then
+  echo "  Status: RUNNING (PID $PID)"
+  echo "  URL:    $URL"
+else
+  echo "  Status: STOPPED"
+fi
+echo ""
+echo "  1) Start Duck Search"
+echo "  2) Stop Duck Search"
+echo ""
+read -rp "Choose an option (1 or 2): " CHOICE
+
+case "$CHOICE" in
+  1)
+    if [ -n "$PID" ]; then
+      echo ""
+      echo "Duck Search is already running at $URL (PID $PID)."
+      exit 0
+    fi
+    echo ""
+    echo "Starting Duck Search..."
+    nohup python3 "$SERVER" >"$LOG_FILE" 2>&1 &
+    sleep 1
+    NEW_PID="$(find_pid || true)"
+    if [ -n "$NEW_PID" ]; then
+      echo "Started! (PID $NEW_PID)"
+      echo "Open: $URL"
+    else
+      echo "Could not start Duck Search. Check $LOG_FILE for details:"
+      cat "$LOG_FILE"
+      exit 1
+    fi
+    ;;
+  2)
+    if [ -z "$PID" ]; then
+      echo ""
+      echo "Duck Search is not currently running."
+      exit 0
+    fi
+    echo ""
+    echo "Stopping Duck Search (PID $PID)..."
+    kill "$PID"
+    for _ in 1 2 3 4 5; do
+      if ! kill -0 "$PID" 2>/dev/null; then
+        echo "Stopped!"
+        exit 0
+      fi
+      sleep 0.5
+    done
+    echo "Still shutting down—try running this again in a moment."
+    ;;
+  *)
+    echo ""
+    echo "Invalid option. Please enter 1 or 2."
+    exit 1
+    ;;
+esac
