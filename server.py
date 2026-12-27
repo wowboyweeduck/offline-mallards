@@ -47,6 +47,7 @@ def get_default_kiwix_dir() -> str:
 DEFAULT_KIWIX_DIR = get_default_kiwix_dir()
 DEFAULT_HTML_DIR = str(BASE_DIR / "html_files")
 DEFAULT_VIDS_DIR = str(BASE_DIR / "vids")
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DUCKTUBE_RESOLUTIONS = ("360p", "480p", "720p")
 VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".ogv"}
 THUMB_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -202,6 +203,49 @@ class KiwixSearchParser(HTMLParser):
             self._current["snippet"] += data
 
 
+class ArticleTextExtractor(HTMLParser):
+    """Extract clean readable body text from a Kiwix HTML article for AI grounding."""
+
+    _SKIP_TAGS = {"script", "style", "nav", "header", "footer", "noscript", "svg", "aside", "form"}
+    _BLOCK_TAGS = {"p", "h1", "h2", "h3", "h4", "li", "br", "tr", "blockquote", "div", "article", "section"}
+
+    def __init__(self, max_chars: int = 1800) -> None:
+        super().__init__()
+        self.max_chars = max_chars
+        self._skip_depth = 0
+        self._parts: list[str] = []
+        self._total = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+        elif self._skip_depth == 0 and t in self._BLOCK_TAGS and self._parts and self._parts[-1] != "\n":
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif self._skip_depth == 0 and t in self._BLOCK_TAGS and self._parts and self._parts[-1] != "\n":
+            self._parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0 or self._total >= self.max_chars:
+            return
+        text = re.sub(r"\s+", " ", data)
+        if not text.strip():
+            return
+        self._parts.append(text)
+        self._total += len(text)
+
+    def get_text(self) -> str:
+        raw = html.unescape("".join(self._parts))
+        raw = re.sub(r"[ \t]+", " ", raw)
+        raw = re.sub(r"\n{3,}", "\n\n", raw)
+        return raw.strip()[: self.max_chars]
+
+
 class DuckSearchApp:
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -226,6 +270,10 @@ class DuckSearchApp:
             "home_wallpaper_dim": 35,
             "home_bg_mode": "default",
             "home_bg_color": "#1e3a5f",
+            "ollama_enabled": False,
+            "ollama_url": DEFAULT_OLLAMA_URL,
+            "ollama_model": "",
+            "ollama_search_zim": "",
             "port": 8080,
             "kiwix_port": 8081,
             "sources": [
@@ -737,6 +785,10 @@ class DuckSearchApp:
                     "home_wallpaper_dim": int(self.config.get("home_wallpaper_dim", 35)),
                     "home_bg_mode": bg_mode,
                     "home_bg_color": bg_color,
+                    "ollama_enabled": bool(self.config.get("ollama_enabled", False)),
+                    "ollama_url": self.config.get("ollama_url", DEFAULT_OLLAMA_URL),
+                    "ollama_model": self.config.get("ollama_model", ""),
+                    "ollama_search_zim": self.config.get("ollama_search_zim", ""),
                     "port": self.config.get("port", 8080),
                     "kiwix_port": self.config.get("kiwix_port", 8081),
                 },
@@ -785,6 +837,16 @@ class DuckSearchApp:
 
             if "home_bg_mode" in payload and payload["home_bg_mode"] in ("default", "image", "color"):
                 self.config["home_bg_mode"] = payload["home_bg_mode"]
+
+            if "ollama_enabled" in payload:
+                self.config["ollama_enabled"] = bool(payload["ollama_enabled"])
+
+            for key in ("ollama_url", "ollama_model", "ollama_search_zim"):
+                if key in payload and isinstance(payload[key], str):
+                    val = payload[key].strip()
+                    if key == "ollama_url":
+                        val = (val or DEFAULT_OLLAMA_URL).rstrip("/")
+                    self.config[key] = val
 
             if "home_bg_color" in payload and isinstance(payload["home_bg_color"], str):
                 color_val = payload["home_bg_color"].strip()
@@ -1114,6 +1176,100 @@ class DuckSearchApp:
             "duplicate_label": self.config.get("duplicate_label", "Show other results with same name"),
         }
 
+    def get_ollama_models(self, override_url: str | None = None) -> dict[str, Any]:
+        base_url = (override_url or self.config.get("ollama_url") or DEFAULT_OLLAMA_URL).strip().rstrip("/")
+        if not base_url.startswith(("http://", "https://")):
+            return {"running": False, "models": [], "url": base_url, "error": "Ollama URL must start with http:// or https://"}
+        try:
+            with urllib.request.urlopen(f"{base_url}/api/tags", timeout=3.0) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        except Exception as exc:
+            return {
+                "running": False,
+                "models": [],
+                "url": base_url,
+                "error": f"Could not reach Ollama at {base_url}. Make sure Ollama is running ({exc}).",
+            }
+        models: list[dict[str, Any]] = []
+        for m in data.get("models", []) if isinstance(data, dict) else []:
+            name = m.get("name") or ""
+            if not name:
+                continue
+            size = int(m.get("size") or 0)
+            details = m.get("details") if isinstance(m.get("details"), dict) else {}
+            models.append(
+                {
+                    "name": name,
+                    "size_label": format_bytes(size) if size else "",
+                    "family": details.get("family", ""),
+                    "parameter_size": details.get("parameter_size", ""),
+                }
+            )
+        return {"running": True, "models": models, "url": base_url, "error": ""}
+
+    def _fetch_article_excerpt(self, url: str, max_chars: int = 1800) -> str:
+        try:
+            with urllib.request.urlopen(url, timeout=6.0) as resp:
+                raw_html = resp.read(250_000).decode("utf-8", errors="ignore")
+        except Exception:
+            return ""
+        extractor = ArticleTextExtractor(max_chars=max_chars)
+        try:
+            extractor.feed(raw_html)
+        except Exception:
+            pass
+        return extractor.get_text()
+
+    def _search_zim_for_ai(self, query: str, override_zim: str = "") -> tuple[list[dict[str, Any]], str, str]:
+        """Search the single configured (or per-chat selected) Kiwix archive for AI Mode grounding."""
+        self._maybe_refresh_kiwix_catalog()
+        with self.lock:
+            target_zim = (override_zim or self.config.get("ollama_search_zim", "")).strip()
+            sources = [dict(s) for s in self.config.get("sources", []) if s.get("type") == "zim"]
+
+        if not target_zim:
+            return ([], "", "No Kiwix archive selected for AI Web Search in Settings.")
+
+        src = next((s for s in sources if s.get("filename") == target_zim or s.get("id") == target_zim), None)
+        if not src:
+            return ([], "", f"Selected archive ({target_zim}) was not found.")
+
+        fname = src.get("filename", "")
+        book = self.kiwix_books.get(fname)
+        if not book:
+            return ([], "", f"{src.get('name') or fname} is not loaded in Kiwix right now. Enable it in Settings.")
+
+        label = book.get("title") or src.get("name") or friendly_zim_name(fname)
+        hits = self._search_single_zim(src, query, 0)[:5]
+        if not hits:
+            return ([], label, "")
+
+        # Fetch plain-text excerpts from the top 3 hits in parallel
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            futs = [pool.submit(self._fetch_article_excerpt, h["url"], 1800) for h in hits[:3]]
+            excerpts = []
+            for fut in futs:
+                try:
+                    excerpts.append(fut.result())
+                except Exception:
+                    excerpts.append("")
+
+        enriched: list[dict[str, Any]] = []
+        for idx, hit in enumerate(hits):
+            excerpt = excerpts[idx] if idx < len(excerpts) else ""
+            enriched.append(
+                {
+                    "index": idx + 1,
+                    "title": hit["title"],
+                    "url": hit["url"],
+                    "snippet": hit["snippet"],
+                    "source_name": label,
+                    "display_path": fname,
+                    "excerpt": excerpt or hit["snippet"],
+                }
+            )
+        return (enriched, label, "")
+
 
 APP = DuckSearchApp()
 atexit.register(APP._stop_kiwix)
@@ -1294,6 +1450,11 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                 }
             )
             return
+        if path == "/api/ollama/models":
+            qs = urllib.parse.parse_qs(parsed.query)
+            override_url = qs.get("url", [None])[0]
+            self._send_json(APP.get_ollama_models(override_url))
+            return
 
         self.send_error(404, "Not found")
 
@@ -1330,7 +1491,162 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             self._send_json(state)
             return
 
+        if parsed.path == "/api/ai/chat":
+            self._handle_ai_chat()
+            return
+
         self.send_error(404, "Not found")
+
+    def _emit_ndjson(self, obj: dict[str, Any]) -> bool:
+        try:
+            line = (json.dumps(obj) + "\n").encode("utf-8")
+            self.wfile.write(line)
+            self.wfile.flush()
+            return True
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return False
+
+    def _handle_ai_chat(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception:
+            self._send_json({"error": "Invalid JSON"}, status=400)
+            return
+
+        if not APP.config.get("ollama_enabled", False):
+            self._send_json({"error": "Ollama AI Mode is disabled in Settings."}, status=400)
+            return
+
+        model = (payload.get("model") or APP.config.get("ollama_model") or "").strip()
+        if not model:
+            self._send_json({"error": "No Ollama model selected. Choose a default model in Settings."}, status=400)
+            return
+
+        raw_messages = payload.get("messages")
+        if not isinstance(raw_messages, list) or not raw_messages:
+            self._send_json({"error": "Messages list is required."}, status=400)
+            return
+
+        messages: list[dict[str, str]] = []
+        for m in raw_messages:
+            if isinstance(m, dict) and m.get("role") in ("user", "assistant", "system") and isinstance(m.get("content"), str):
+                messages.append({"role": m["role"], "content": m["content"]})
+        if not messages:
+            self._send_json({"error": "No valid messages provided."}, status=400)
+            return
+
+        use_thinking = bool(payload.get("thinking", True))
+        use_web_search = bool(payload.get("web_search", True))
+        search_zim = (payload.get("search_zim") or "").strip() if isinstance(payload.get("search_zim"), str) else ""
+        ollama_url = (APP.config.get("ollama_url") or DEFAULT_OLLAMA_URL).strip().rstrip("/")
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        if use_web_search:
+            last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "").strip()
+            if last_user:
+                self._emit_ndjson({"type": "status", "text": "Searching offline Kiwix archive..."})
+                sources, label, warn_msg = APP._search_zim_for_ai(last_user, override_zim=search_zim)
+                if warn_msg:
+                    self._emit_ndjson({"type": "warning", "text": warn_msg})
+                elif sources:
+                    public_sources = [
+                        {
+                            "index": s["index"],
+                            "title": s["title"],
+                            "url": s["url"],
+                            "snippet": s["snippet"],
+                            "source_name": s["source_name"],
+                            "display_path": s["display_path"],
+                        }
+                        for s in sources
+                    ]
+                    self._emit_ndjson({"type": "sources", "sources": public_sources, "archive_name": label})
+                    context_blocks = []
+                    for s in sources:
+                        context_blocks.append(f"[{s['index']}] {s['title']} ({s['source_name']})\n{s['excerpt']}")
+                    system_prompt = (
+                        f"You are Offline Mallards AI, a helpful offline assistant. "
+                        f"Use the following search results from the local Kiwix archive \"{label}\" to ground your answer. "
+                        f"Cite relevant sources inline using [1], [2], etc. If the sources do not fully answer the question, say so clearly and supplement carefully.\n\n"
+                        + "\n\n---\n\n".join(context_blocks)
+                    )
+                    messages = [{"role": "system", "content": system_prompt}, *messages]
+                else:
+                    self._emit_ndjson({"type": "status", "text": f"No matching pages in {label}; answering directly..."})
+
+        self._emit_ndjson({"type": "status", "text": "Thinking..." if use_thinking else "Generating..."})
+
+        def _open_ollama(include_think: bool) -> Any:
+            body_obj: dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "stream": True,
+            }
+            if include_think:
+                body_obj["think"] = use_thinking
+            req = urllib.request.Request(
+                f"{ollama_url}/api/chat",
+                data=json.dumps(body_obj).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            return urllib.request.urlopen(req, timeout=180.0)
+
+        resp = None
+        try:
+            try:
+                resp = _open_ollama(include_think=True)
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="ignore")
+                if exc.code == 400 and "think" in err_body.lower():
+                    resp = _open_ollama(include_think=False)
+                else:
+                    try:
+                        parsed_err = json.loads(err_body).get("error", err_body)
+                    except Exception:
+                        parsed_err = err_body or f"Ollama HTTP {exc.code}"
+                    self._emit_ndjson({"type": "error", "error": parsed_err})
+                    return
+            except Exception as exc:
+                self._emit_ndjson({"type": "error", "error": f"Could not connect to Ollama at {ollama_url}: {exc}"})
+                return
+
+            with resp:
+                for raw_line in resp:
+                    if not raw_line:
+                        continue
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if not line:
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except Exception:
+                        continue
+                    if chunk.get("error"):
+                        self._emit_ndjson({"type": "error", "error": str(chunk["error"])})
+                        return
+                    msg = chunk.get("message") or {}
+                    thinking_delta = msg.get("thinking")
+                    if thinking_delta:
+                        if not self._emit_ndjson({"type": "thinking", "delta": thinking_delta}):
+                            return
+                    content_delta = msg.get("content")
+                    if content_delta:
+                        if not self._emit_ndjson({"type": "content", "delta": content_delta}):
+                            return
+                    if chunk.get("done"):
+                        break
+
+            self._emit_ndjson({"type": "done"})
+        except Exception as exc:
+            self._emit_ndjson({"type": "error", "error": f"Stream interrupted: {exc}"})
 
     def do_DELETE(self) -> None:
         parsed = urllib.parse.urlparse(self.path)

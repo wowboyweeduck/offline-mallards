@@ -16,6 +16,10 @@
       </a>
       <form id="headerSearchForm" class="header-search-form hidden" autocomplete="off">
         <input id="headerSearchInput" type="search" placeholder="Search or type duck_soccer.com / duck.wiki..." />
+        <button type="button" id="headerAiModeBtn" class="ai-mode-pill hidden" title="Toggle AI Mode" aria-pressed="false">
+          <span class="ai-spark">✨</span>
+          <span>AI Mode</span>
+        </button>
         <button type="submit" class="icon-btn search-submit" title="Search" aria-label="Search">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
             <circle cx="11" cy="11" r="7"></circle>
@@ -62,6 +66,10 @@
             <line x1="16.65" y1="16.65" x2="21" y2="21"></line>
           </svg>
           <input id="homeSearchInput" type="search" placeholder="Search or try duck_soccer.com or duck.wiki..." autofocus />
+          <button type="button" id="homeAiModeBtn" class="ai-mode-pill hidden" title="Toggle AI Mode" aria-pressed="false">
+            <span class="ai-spark">✨</span>
+            <span>AI Mode</span>
+          </button>
         </form>
         <div class="hero-actions">
           <button id="homeSubmitBtn" class="primary-btn">Offline Mallards</button>
@@ -113,6 +121,50 @@
     <section id="resultsView" class="results-view hidden">
       <div id="resultsMeta" class="results-meta"></div>
       <div id="resultsList" class="results-list"></div>
+    </section>
+
+    <!-- AI Mode View -->
+    <section id="aiView" class="ai-view hidden">
+      <div class="ai-header">
+        <div class="ai-header-left">
+          <span class="ai-badge">✨ AI Mode</span>
+          <span id="aiArchiveTag" class="ai-archive-tag hidden"></span>
+        </div>
+        <div class="ai-header-right">
+          <button type="button" id="aiNewChatBtn" class="secondary-btn ai-header-btn">New Chat</button>
+          <button type="button" id="aiExitBtn" class="secondary-btn ai-header-btn">Back to Search</button>
+        </div>
+      </div>
+
+      <div id="aiMessages" class="ai-messages"></div>
+
+      <div class="ai-composer-wrap">
+        <div class="ai-toolbar">
+          <button type="button" id="aiThinkingToggle" class="ai-chip active" aria-pressed="true" title="Enable or disable model thinking">
+            💭 Thinking
+          </button>
+          <button type="button" id="aiWebSearchToggle" class="ai-chip active" aria-pressed="true" title="Look up context in your selected Kiwix archive">
+            🌐 Web Search
+          </button>
+          <label class="ai-model-picker ai-zim-picker" title="Switch Kiwix archive used for Web Search">
+            <span class="ai-model-label">Source</span>
+            <select id="aiZimSelect" class="ai-model-select">
+              <option value="">No source</option>
+            </select>
+          </label>
+          <label class="ai-model-picker" title="Switch active Ollama model">
+            <span class="ai-model-label">Model</span>
+            <select id="aiModelSelect" class="ai-model-select">
+              <option value="">No model</option>
+            </select>
+          </label>
+        </div>
+        <form id="aiChatForm" class="ai-chat-form" autocomplete="off">
+          <textarea id="aiChatInput" rows="1" placeholder="Ask a follow-up question..."></textarea>
+          <button type="button" id="aiStopBtn" class="ai-stop-btn hidden" title="Stop generating">■ Stop</button>
+          <button type="submit" id="aiSendBtn" class="primary-btn ai-send-btn" title="Send message">Send</button>
+        </form>
+      </div>
     </section>
 
     <!-- Wiki Picker View -->
@@ -205,6 +257,50 @@
           <label for="duplicateLabelInput">Same-Name Results Button Text</label>
           <input id="duplicateLabelInput" type="text" class="text-input" placeholder="Show other results with same name" />
         </div>
+
+        <div class="setting-divider"></div>
+
+        <div class="setting-row inline-row">
+          <div>
+            <label for="ollamaEnabledToggle">Ollama AI Mode</label>
+            <p class="setting-help">Show the <strong>✨ AI Mode</strong> button in the search bar to ask local Ollama models.</p>
+          </div>
+          <label class="switch-toggle">
+            <input id="ollamaEnabledToggle" type="checkbox" />
+            <span class="switch-slider"></span>
+          </label>
+        </div>
+
+        <div id="ollamaSettingsFields" class="ollama-settings-fields">
+          <div class="setting-row">
+            <div class="ollama-url-header">
+              <label for="ollamaUrlInput">Ollama Server URL</label>
+              <span id="ollamaStatusBadge" class="ollama-status-badge">Not checked</span>
+            </div>
+            <div class="ollama-url-row">
+              <input id="ollamaUrlInput" type="text" class="text-input" placeholder="http://127.0.0.1:11434" />
+              <button type="button" id="ollamaRefreshBtn" class="secondary-btn ollama-refresh-btn">Refresh</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <label for="ollamaDefaultModelSelect">Default AI Model</label>
+            <select id="ollamaDefaultModelSelect" class="text-input">
+              <option value="">Select a model...</option>
+            </select>
+            <p class="setting-help">Used automatically when you open AI Mode (you can switch models live while chatting).</p>
+          </div>
+
+          <div class="setting-row">
+            <label for="ollamaSearchZimSelect">AI Web Search Kiwix File</label>
+            <select id="ollamaSearchZimSelect" class="text-input">
+              <option value="">None (answer without Kiwix lookup)</option>
+            </select>
+            <p class="setting-help">Pick <strong>1 Kiwix archive</strong> that AI Mode uses to look things up offline when Web Search is enabled.</p>
+          </div>
+        </div>
+
+        <div class="setting-divider"></div>
 
         <div class="setting-row">
           <div class="sources-header">

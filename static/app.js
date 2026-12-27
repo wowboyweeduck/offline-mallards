@@ -12,6 +12,7 @@
   const headerSearchInput = $("headerSearchInput");
   const homeView = $("homeView");
   const resultsView = $("resultsView");
+  const aiView = $("aiView");
   const wikiPickerView = $("wikiPickerView");
   const wikiPickerTitle = $("wikiPickerTitle");
   const wikiPickerSub = $("wikiPickerSub");
@@ -21,6 +22,36 @@
   let lastWikiTerm = "";
   const homeSearchForm = $("homeSearchForm");
   const homeSearchInput = $("homeSearchInput");
+  const headerAiModeBtn = $("headerAiModeBtn");
+  const homeAiModeBtn = $("homeAiModeBtn");
+  const aiArchiveTag = $("aiArchiveTag");
+  const aiMessages = $("aiMessages");
+  const aiNewChatBtn = $("aiNewChatBtn");
+  const aiExitBtn = $("aiExitBtn");
+  const aiThinkingToggle = $("aiThinkingToggle");
+  const aiWebSearchToggle = $("aiWebSearchToggle");
+  const aiZimSelect = $("aiZimSelect");
+  const aiZimPicker = aiZimSelect.closest(".ai-zim-picker");
+  const aiModelSelect = $("aiModelSelect");
+  const aiChatForm = $("aiChatForm");
+  const aiChatInput = $("aiChatInput");
+  const aiSendBtn = $("aiSendBtn");
+  const aiStopBtn = $("aiStopBtn");
+  const ollamaEnabledToggle = $("ollamaEnabledToggle");
+  const ollamaSettingsFields = $("ollamaSettingsFields");
+  const ollamaUrlInput = $("ollamaUrlInput");
+  const ollamaRefreshBtn = $("ollamaRefreshBtn");
+  const ollamaStatusBadge = $("ollamaStatusBadge");
+  const ollamaDefaultModelSelect = $("ollamaDefaultModelSelect");
+  const ollamaSearchZimSelect = $("ollamaSearchZimSelect");
+  let aiModeActive = false;
+  let aiThinkingEnabled = true;
+  let aiWebSearchEnabled = true;
+  let aiCurrentModel = "";
+  let aiCurrentZim = "";
+  let aiConversation = [];
+  let aiAbortController = null;
+  let ollamaModelsCache = [];
   const statusLine = $("statusLine");
   const resultsMeta = $("resultsMeta");
   const resultsList = $("resultsList");
@@ -230,6 +261,7 @@
     currentView = name;
     homeView.classList.toggle("hidden", name !== "home");
     resultsView.classList.toggle("hidden", name !== "results");
+    aiView.classList.toggle("hidden", name !== "ai");
     wikiPickerView.classList.toggle("hidden", name !== "wikiPicker");
     browseView.classList.toggle("hidden", name !== "browse");
 
@@ -339,9 +371,515 @@
     appState = await res.json();
     applyTheme(appState.config.theme);
     applyHomeWallpaper();
+    syncAiAvailability();
     const s = appState.stats;
     statusLine.textContent = `${s.html_app_count} HTML app${s.html_app_count === 1 ? "" : "s"} · ${s.enabled_zim_count}/${s.zim_count} Kiwix archives enabled (${s.zim_total_size})`;
     return appState;
+  }
+
+  function getSelectedAiZimLabel(overrideFname = null) {
+    const fname = overrideFname !== null
+      ? overrideFname
+      : (aiCurrentZim || appState?.config?.ollama_search_zim || "");
+    if (!fname) return "";
+    const match = (appState?.sources || []).find((s) => s.type === "zim" && (s.filename === fname || s.id === fname));
+    return match ? (match.book_title || match.name || fname) : fname;
+  }
+
+  function populateAiZimSelect() {
+    const zims = (appState?.sources || []).filter((s) => s.type === "zim");
+    aiZimSelect.innerHTML = `<option value="">None</option>`;
+    zims.forEach((z) => {
+      const opt = document.createElement("option");
+      const val = z.filename || z.id;
+      opt.value = val;
+      opt.textContent = `${z.book_title || z.name}${z.enabled ? "" : " (disabled)"}`;
+      aiZimSelect.appendChild(opt);
+    });
+    if (aiCurrentZim && [...aiZimSelect.options].some((o) => o.value === aiCurrentZim)) {
+      aiZimSelect.value = aiCurrentZim;
+    } else {
+      aiZimSelect.value = "";
+    }
+  }
+
+  function syncAiAvailability() {
+    const enabled = Boolean(appState?.config?.ollama_enabled);
+    homeAiModeBtn.classList.toggle("hidden", !enabled);
+    headerAiModeBtn.classList.toggle("hidden", !enabled);
+    if (!enabled && aiModeActive) {
+      setAiModeActive(false);
+    }
+    if (!aiCurrentModel && appState?.config?.ollama_model) {
+      aiCurrentModel = appState.config.ollama_model;
+    }
+    if (!aiCurrentZim && appState?.config?.ollama_search_zim) {
+      aiCurrentZim = appState.config.ollama_search_zim;
+    }
+    populateAiZimSelect();
+    const zimLabel = getSelectedAiZimLabel();
+    if (zimLabel) {
+      aiArchiveTag.textContent = `🌐 Web Search: ${zimLabel}`;
+      aiArchiveTag.classList.remove("hidden");
+      aiWebSearchToggle.title = `Look up context in ${zimLabel}`;
+    } else {
+      aiArchiveTag.textContent = "🌐 No Kiwix file picked";
+      aiArchiveTag.classList.toggle("hidden", !enabled);
+      aiWebSearchToggle.title = "Pick a Kiwix source below or in Settings to enable offline web search";
+    }
+  }
+
+  function setAiModeActive(active) {
+    aiModeActive = Boolean(active);
+    homeAiModeBtn.classList.toggle("active", aiModeActive);
+    headerAiModeBtn.classList.toggle("active", aiModeActive);
+    homeAiModeBtn.setAttribute("aria-pressed", String(aiModeActive));
+    headerAiModeBtn.setAttribute("aria-pressed", String(aiModeActive));
+    homeSearchForm.classList.toggle("ai-active", aiModeActive);
+    headerSearchForm.classList.toggle("ai-active", aiModeActive);
+    homeSearchInput.placeholder = aiModeActive
+      ? "Ask AI anything..."
+      : "Search or try duck_soccer.com or duck.wiki...";
+    headerSearchInput.placeholder = aiModeActive
+      ? "Ask AI anything..."
+      : "Search or type duck_soccer.com / duck.wiki...";
+  }
+
+  function syncAiToolbar() {
+    aiThinkingToggle.classList.toggle("active", aiThinkingEnabled);
+    aiThinkingToggle.setAttribute("aria-pressed", String(aiThinkingEnabled));
+    aiWebSearchToggle.classList.toggle("active", aiWebSearchEnabled);
+    aiWebSearchToggle.setAttribute("aria-pressed", String(aiWebSearchEnabled));
+    if (aiZimPicker) {
+      aiZimPicker.classList.toggle("inactive", !aiWebSearchEnabled);
+    }
+    aiZimSelect.disabled = !aiWebSearchEnabled;
+    if ([...aiZimSelect.options].some((o) => o.value === aiCurrentZim)) {
+      aiZimSelect.value = aiCurrentZim;
+    }
+    if (aiCurrentModel && [...aiModelSelect.options].some((o) => o.value === aiCurrentModel)) {
+      aiModelSelect.value = aiCurrentModel;
+    }
+  }
+
+  function populateModelSelect(selectEl, models, selectedValue, emptyLabel) {
+    selectEl.innerHTML = "";
+    if (!models.length) {
+      const opt = document.createElement("option");
+      opt.value = selectedValue || "";
+      opt.textContent = selectedValue || emptyLabel;
+      selectEl.appendChild(opt);
+      return;
+    }
+    models.forEach((m) => {
+      const opt = document.createElement("option");
+      opt.value = m.name;
+      opt.textContent = m.size_label ? `${m.name} (${m.size_label})` : m.name;
+      selectEl.appendChild(opt);
+    });
+    if (selectedValue && models.some((m) => m.name === selectedValue)) {
+      selectEl.value = selectedValue;
+    } else if (selectedValue) {
+      const custom = document.createElement("option");
+      custom.value = selectedValue;
+      custom.textContent = `${selectedValue} (saved)`;
+      selectEl.insertBefore(custom, selectEl.firstChild);
+      selectEl.value = selectedValue;
+    } else {
+      selectEl.value = models[0].name;
+    }
+  }
+
+  async function loadOllamaModels(overrideUrl = null, updateSettingsUi = false) {
+    if (updateSettingsUi) {
+      ollamaStatusBadge.className = "ollama-status-badge";
+      ollamaStatusBadge.textContent = "Checking...";
+    }
+    const qs = overrideUrl ? `?url=${encodeURIComponent(overrideUrl)}` : "";
+    try {
+      const res = await fetch(`/api/ollama/models${qs}`);
+      const data = await res.json();
+      ollamaModelsCache = data.models || [];
+      if (updateSettingsUi) {
+        if (data.running) {
+          ollamaStatusBadge.className = "ollama-status-badge ok";
+          ollamaStatusBadge.textContent = `Connected · ${ollamaModelsCache.length} model${ollamaModelsCache.length === 1 ? "" : "s"}`;
+        } else {
+          ollamaStatusBadge.className = "ollama-status-badge err";
+          ollamaStatusBadge.textContent = "Offline";
+        }
+        const preferred = ollamaDefaultModelSelect.value || appState?.config?.ollama_model || "";
+        populateModelSelect(ollamaDefaultModelSelect, ollamaModelsCache, preferred, "No models found");
+      }
+      if (!aiCurrentModel) {
+        aiCurrentModel = appState?.config?.ollama_model || (ollamaModelsCache[0]?.name || "");
+      }
+      populateModelSelect(aiModelSelect, ollamaModelsCache, aiCurrentModel, "No model");
+      if (!aiCurrentModel && aiModelSelect.value) {
+        aiCurrentModel = aiModelSelect.value;
+      }
+      return data;
+    } catch {
+      if (updateSettingsUi) {
+        ollamaStatusBadge.className = "ollama-status-badge err";
+        ollamaStatusBadge.textContent = "Error";
+      }
+      return { running: false, models: [] };
+    }
+  }
+
+  function populateZimSearchSelect(selectedZim) {
+    ollamaSearchZimSelect.innerHTML = `<option value="">None (answer without Kiwix lookup)</option>`;
+    const zims = (appState?.sources || []).filter((s) => s.type === "zim");
+    zims.forEach((z) => {
+      const opt = document.createElement("option");
+      const val = z.filename || z.id;
+      opt.value = val;
+      opt.textContent = `${z.book_title || z.name} (${val})${z.enabled ? "" : " — disabled"}`;
+      ollamaSearchZimSelect.appendChild(opt);
+    });
+    ollamaSearchZimSelect.value = selectedZim || "";
+  }
+
+  function splitThinkTags(raw) {
+    let thinking = "";
+    let content = raw || "";
+    const openIdx = content.indexOf("<think>");
+    if (openIdx !== -1) {
+      const closeIdx = content.indexOf("</think>", openIdx + 7);
+      if (closeIdx !== -1) {
+        thinking = content.slice(openIdx + 7, closeIdx).trim();
+        content = (content.slice(0, openIdx) + content.slice(closeIdx + 8)).trimStart();
+      } else {
+        thinking = content.slice(openIdx + 7);
+        content = content.slice(0, openIdx);
+      }
+    }
+    return { thinking, content };
+  }
+
+  function renderInlineMarkdown(escaped, sources) {
+    let s = escaped;
+    // Inline code
+    s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    // Bold + italic
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+    // Citation badges [1]
+    if (sources && sources.length) {
+      s = s.replace(/\[(\d{1,2})\]/g, (match, numStr) => {
+        const idx = Number(numStr);
+        const src = sources.find((item) => item.index === idx);
+        if (!src) return match;
+        return `<a class="ai-cite" href="${escapeHtml(src.url)}" data-title="${escapeHtml(src.title)}" title="${escapeHtml(src.title)}">${idx}</a>`;
+      });
+    }
+    return s;
+  }
+
+  function renderAiMarkdown(rawText, sources = []) {
+    if (!rawText) return "";
+    const codeBlocks = [];
+    let text = String(rawText).replace(/\r\n/g, "\n");
+    text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
+      const token = `@@CODEBLOCK_${codeBlocks.length}@@`;
+      codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
+      return token;
+    });
+
+    const lines = text.split("\n");
+    const out = [];
+    let inUl = false;
+    let inOl = false;
+
+    const closeLists = () => {
+      if (inUl) { out.push("</ul>"); inUl = false; }
+      if (inOl) { out.push("</ol>"); inOl = false; }
+    };
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        closeLists();
+        continue;
+      }
+      if (/^@@CODEBLOCK_\d+@@$/.test(trimmed)) {
+        closeLists();
+        out.push(trimmed);
+        continue;
+      }
+      const hMatch = trimmed.match(/^(#{1,4})\s+(.*)$/);
+      if (hMatch) {
+        closeLists();
+        const lvl = hMatch[1].length;
+        out.push(`<h${lvl}>${renderInlineMarkdown(escapeHtml(hMatch[2]), sources)}</h${lvl}>`);
+        continue;
+      }
+      const ulMatch = trimmed.match(/^[-*•]\s+(.*)$/);
+      if (ulMatch) {
+        if (inOl) { out.push("</ol>"); inOl = false; }
+        if (!inUl) { out.push("<ul>"); inUl = true; }
+        out.push(`<li>${renderInlineMarkdown(escapeHtml(ulMatch[1]), sources)}</li>`);
+        continue;
+      }
+      const olMatch = trimmed.match(/^\d+\.\s+(.*)$/);
+      if (olMatch) {
+        if (inUl) { out.push("</ul>"); inUl = false; }
+        if (!inOl) { out.push("<ol>"); inOl = true; }
+        out.push(`<li>${renderInlineMarkdown(escapeHtml(olMatch[1]), sources)}</li>`);
+        continue;
+      }
+      closeLists();
+      out.push(`<p>${renderInlineMarkdown(escapeHtml(trimmed), sources)}</p>`);
+    }
+    closeLists();
+
+    let htmlStr = out.join("\n");
+    codeBlocks.forEach((block, i) => {
+      htmlStr = htmlStr.replace(`@@CODEBLOCK_${i}@@`, block);
+    });
+    return htmlStr;
+  }
+
+  function ensureAiEmptyState() {
+    if (!aiMessages.children.length) {
+      const zimLabel = getSelectedAiZimLabel();
+      aiMessages.innerHTML = `
+        <div class="ai-empty">
+          <h3>Ask Offline Mallards AI</h3>
+          <p>Thinking and Web Search${zimLabel ? ` (${escapeHtml(zimLabel)})` : ""} start ON automatically — toggle them below anytime.</p>
+        </div>`;
+    }
+  }
+
+  function resetAiChat(keepDefaults = true) {
+    if (aiAbortController) {
+      aiAbortController.abort();
+      aiAbortController = null;
+    }
+    aiConversation = [];
+    aiMessages.innerHTML = "";
+    if (keepDefaults) {
+      aiThinkingEnabled = true;
+      aiWebSearchEnabled = true;
+      aiCurrentModel = appState?.config?.ollama_model || (ollamaModelsCache[0]?.name || aiCurrentModel);
+      aiCurrentZim = appState?.config?.ollama_search_zim || "";
+    }
+    syncAiAvailability();
+    syncAiToolbar();
+    ensureAiEmptyState();
+    setAiStreamingUi(false);
+  }
+
+  function setAiStreamingUi(streaming) {
+    aiSendBtn.classList.toggle("hidden", streaming);
+    aiStopBtn.classList.toggle("hidden", !streaming);
+  }
+
+  async function openAiModeWithPrompt(prompt) {
+    if (!appState?.config?.ollama_enabled) {
+      showToast("Enable Ollama AI Mode in Settings first.");
+      return;
+    }
+    showView("ai");
+    syncAiAvailability();
+    if (!aiConversation.length) {
+      aiThinkingEnabled = true;
+      aiWebSearchEnabled = true;
+      aiCurrentModel = appState?.config?.ollama_model || (ollamaModelsCache[0]?.name || "");
+      aiCurrentZim = appState?.config?.ollama_search_zim || "";
+    }
+    if (!ollamaModelsCache.length) {
+      await loadOllamaModels();
+    } else {
+      populateModelSelect(aiModelSelect, ollamaModelsCache, aiCurrentModel, "No model");
+    }
+    syncAiToolbar();
+    const trimmed = (prompt || "").trim();
+    if (trimmed) {
+      await sendAiPrompt(trimmed);
+    } else {
+      ensureAiEmptyState();
+      aiChatInput.focus();
+    }
+  }
+
+  async function sendAiPrompt(promptText) {
+    const text = (promptText || "").trim();
+    if (!text || aiAbortController) return;
+
+    const emptyEl = aiMessages.querySelector(".ai-empty");
+    if (emptyEl) emptyEl.remove();
+
+    const activeModel = aiModelSelect.value || aiCurrentModel || appState?.config?.ollama_model || "";
+    aiCurrentModel = activeModel;
+
+    // User bubble
+    const userMsgEl = document.createElement("div");
+    userMsgEl.className = "ai-msg user";
+    userMsgEl.innerHTML = `<div class="ai-user-bubble">${escapeHtml(text)}</div>`;
+    aiMessages.appendChild(userMsgEl);
+
+    aiConversation.push({ role: "user", content: text });
+
+    // Assistant card
+    const card = document.createElement("div");
+    card.className = "ai-assistant-card";
+    card.innerHTML = `
+      <div class="ai-assistant-meta">
+        <span class="ai-model-tag">${escapeHtml(activeModel || "No model")}</span>
+        <span class="ai-status-text"><span class="ai-spinner"></span> Starting...</span>
+      </div>
+      <div class="ai-warning hidden"></div>
+      <div class="ai-sources hidden">
+        <div class="ai-sources-label">Sources from Kiwix</div>
+        <div class="ai-sources-grid"></div>
+      </div>
+      <details class="ai-thinking-box hidden" open>
+        <summary>💭 Thought process</summary>
+        <div class="ai-thinking-body"></div>
+      </details>
+      <div class="ai-answer"></div>
+      <div class="ai-error hidden"></div>
+    `;
+    aiMessages.appendChild(card);
+
+    const statusEl = card.querySelector(".ai-status-text");
+    const warningEl = card.querySelector(".ai-warning");
+    const sourcesWrap = card.querySelector(".ai-sources");
+    const sourcesGrid = card.querySelector(".ai-sources-grid");
+    const thinkingBox = card.querySelector(".ai-thinking-box");
+    const thinkingBody = card.querySelector(".ai-thinking-body");
+    const answerEl = card.querySelector(".ai-answer");
+    const errorEl = card.querySelector(".ai-error");
+
+    const scrollBottom = () => {
+      window.scrollTo({ top: document.body.scrollHeight, behavior: "auto" });
+    };
+    scrollBottom();
+
+    const controller = new AbortController();
+    aiAbortController = controller;
+    setAiStreamingUi(true);
+
+    let rawThinking = "";
+    let rawContent = "";
+    let activeSources = [];
+
+    const renderState = () => {
+      const parsedInline = splitThinkTags(rawContent);
+      const combinedThinking = (rawThinking + (parsedInline.thinking ? (rawThinking ? "\n" : "") + parsedInline.thinking : "")).trim();
+      if (combinedThinking) {
+        thinkingBox.classList.remove("hidden");
+        thinkingBody.textContent = combinedThinking;
+      }
+      answerEl.innerHTML = renderAiMarkdown(parsedInline.content, activeSources);
+    };
+
+    try {
+      const res = await fetch("/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: aiConversation,
+          model: activeModel,
+          thinking: aiThinkingEnabled,
+          web_search: aiWebSearchEnabled,
+          search_zim: aiCurrentZim,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        let errText = `Request failed (HTTP ${res.status})`;
+        try {
+          const errJson = await res.json();
+          if (errJson.error) errText = errJson.error;
+        } catch {}
+        statusEl.textContent = "";
+        errorEl.textContent = errText;
+        errorEl.classList.remove("hidden");
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let evt;
+          try { evt = JSON.parse(line); } catch { continue; }
+
+          if (evt.type === "status") {
+            statusEl.innerHTML = `<span class="ai-spinner"></span> ${escapeHtml(evt.text || "Working...")}`;
+          } else if (evt.type === "warning") {
+            warningEl.textContent = evt.text || "";
+            warningEl.classList.remove("hidden");
+          } else if (evt.type === "sources" && Array.isArray(evt.sources)) {
+            activeSources = evt.sources;
+            sourcesWrap.querySelector(".ai-sources-label").textContent =
+              `Sources from ${evt.archive_name || "Kiwix"} (${activeSources.length})`;
+            sourcesGrid.innerHTML = activeSources.map((s) => `
+              <a class="ai-source-card" href="${escapeHtml(s.url)}" data-title="${escapeHtml(s.title)}" title="${escapeHtml(s.snippet || s.title)}">
+                <span class="ai-source-num">${s.index}</span>
+                <span class="ai-source-title">${escapeHtml(s.title)}</span>
+              </a>`).join("");
+            sourcesWrap.classList.remove("hidden");
+          } else if (evt.type === "thinking") {
+            rawThinking += evt.delta || "";
+            statusEl.innerHTML = `<span class="ai-spinner"></span> Thinking...`;
+            renderState();
+            scrollBottom();
+          } else if (evt.type === "content") {
+            rawContent += evt.delta || "";
+            statusEl.innerHTML = `<span class="ai-spinner"></span> Writing...`;
+            renderState();
+            scrollBottom();
+          } else if (evt.type === "error") {
+            errorEl.textContent = evt.error || "Unknown error.";
+            errorEl.classList.remove("hidden");
+          } else if (evt.type === "done") {
+            statusEl.textContent = activeSources.length
+              ? `Answered using ${activeSources.length} Kiwix source${activeSources.length === 1 ? "" : "s"}`
+              : "Done";
+          }
+        }
+      }
+
+      const finalParsed = splitThinkTags(rawContent);
+      const finalAssistantText = finalParsed.content.trim();
+      if (finalAssistantText) {
+        aiConversation.push({ role: "assistant", content: finalAssistantText });
+      }
+      renderState();
+      if (!thinkingBox.classList.contains("hidden") && finalAssistantText) {
+        thinkingBox.open = false;
+      }
+      if (statusEl.querySelector(".ai-spinner")) {
+        statusEl.textContent = errorEl.classList.contains("hidden") ? "Done" : "";
+      }
+    } catch (err) {
+      if (err.name === "AbortError") {
+        statusEl.textContent = "Stopped";
+      } else {
+        statusEl.textContent = "";
+        errorEl.textContent = `Connection error: ${err.message || err}`;
+        errorEl.classList.remove("hidden");
+      }
+    } finally {
+      if (aiAbortController === controller) {
+        aiAbortController = null;
+      }
+      setAiStreamingUi(false);
+    }
   }
 
   async function runSearch(query, pushUrl = true) {
@@ -351,6 +889,11 @@
       showView("home");
       homeSearchInput.focus();
       return;
+    }
+    if (aiModeActive && appState?.config?.ollama_enabled) {
+      homeSearchInput.value = q;
+      headerSearchInput.value = q;
+      return openAiModeWithPrompt(q);
     }
     if (isUrlShortcut(q)) {
       return runShortcut(q, pushUrl);
@@ -564,6 +1107,19 @@
     applyTheme(draftTheme);
     renderDraftSources();
 
+    const ollamaEnabled = Boolean(appState.config.ollama_enabled);
+    ollamaEnabledToggle.checked = ollamaEnabled;
+    ollamaSettingsFields.classList.toggle("disabled", !ollamaEnabled);
+    ollamaUrlInput.value = appState.config.ollama_url || "http://127.0.0.1:11434";
+    populateModelSelect(
+      ollamaDefaultModelSelect,
+      ollamaModelsCache,
+      appState.config.ollama_model || "",
+      "Refresh to load models"
+    );
+    populateZimSearchSelect(appState.config.ollama_search_zim || "");
+    loadOllamaModels(ollamaUrlInput.value.trim(), true);
+
     if (appState.kiwix.error) {
       kiwixNotice.textContent = appState.kiwix.error;
       kiwixNotice.classList.remove("hidden");
@@ -591,6 +1147,10 @@
         vids_dir: vidsDirInput.value.trim(),
         duplicate_label: duplicateLabelInput.value.trim(),
         home_wallpaper_dim: Number(wallpaperDimInput.value),
+        ollama_enabled: ollamaEnabledToggle.checked,
+        ollama_url: ollamaUrlInput.value.trim(),
+        ollama_model: ollamaDefaultModelSelect.value.trim(),
+        ollama_search_zim: ollamaSearchZimSelect.value.trim(),
         sources: draftSources.map((s) => ({
           id: s.id,
           type: s.type,
@@ -607,6 +1167,9 @@
       appState = await res.json();
       applyTheme(appState.config.theme);
       applyHomeWallpaper();
+      aiCurrentModel = appState.config.ollama_model || aiCurrentModel;
+      aiCurrentZim = appState.config.ollama_search_zim || "";
+      syncAiAvailability();
       const st = appState.stats;
       statusLine.textContent = `${st.html_app_count} HTML app${st.html_app_count === 1 ? "" : "s"} · ${st.enabled_zim_count}/${st.zim_count} Kiwix archives enabled (${st.zim_total_size})`;
       settingsModal.classList.add("hidden");
@@ -644,6 +1207,82 @@
   $("homeBrowseBtn").addEventListener("click", openBrowse);
   wikiSearchFallbackBtn.addEventListener("click", () => runRegularSearch(lastWikiTerm, true));
   $("settingsBtn").addEventListener("click", openSettings);
+
+  const toggleAiModeFromBar = (inputEl) => {
+    setAiModeActive(!aiModeActive);
+    if (aiModeActive) {
+      inputEl.focus();
+    }
+  };
+  homeAiModeBtn.addEventListener("click", () => toggleAiModeFromBar(homeSearchInput));
+  headerAiModeBtn.addEventListener("click", () => toggleAiModeFromBar(headerSearchInput));
+
+  ollamaEnabledToggle.addEventListener("change", () => {
+    ollamaSettingsFields.classList.toggle("disabled", !ollamaEnabledToggle.checked);
+  });
+  ollamaRefreshBtn.addEventListener("click", () => {
+    loadOllamaModels(ollamaUrlInput.value.trim(), true);
+  });
+
+  aiThinkingToggle.addEventListener("click", () => {
+    aiThinkingEnabled = !aiThinkingEnabled;
+    syncAiToolbar();
+  });
+  aiWebSearchToggle.addEventListener("click", () => {
+    aiWebSearchEnabled = !aiWebSearchEnabled;
+    syncAiToolbar();
+  });
+  aiZimSelect.addEventListener("change", () => {
+    aiCurrentZim = aiZimSelect.value;
+    const label = getSelectedAiZimLabel(aiCurrentZim);
+    if (label) {
+      aiArchiveTag.textContent = `🌐 Web Search: ${label}`;
+      aiArchiveTag.classList.remove("hidden");
+      aiWebSearchToggle.title = `Look up context in ${label}`;
+      showToast(`Web Search source: ${label}`);
+    } else {
+      aiArchiveTag.textContent = "🌐 No Kiwix file picked";
+      aiWebSearchToggle.title = "Pick a Kiwix source below or in Settings to enable offline web search";
+      showToast("Web Search source cleared");
+    }
+  });
+  aiModelSelect.addEventListener("change", () => {
+    aiCurrentModel = aiModelSelect.value;
+    showToast(`Switched model to ${aiCurrentModel}`);
+  });
+  aiNewChatBtn.addEventListener("click", () => {
+    resetAiChat(true);
+    aiChatInput.focus();
+  });
+  aiExitBtn.addEventListener("click", () => {
+    setAiModeActive(false);
+    history.pushState({}, "", "/");
+    showView("home");
+    homeSearchInput.focus();
+  });
+  aiStopBtn.addEventListener("click", () => {
+    if (aiAbortController) {
+      aiAbortController.abort();
+    }
+  });
+  aiChatInput.addEventListener("input", () => {
+    aiChatInput.style.height = "auto";
+    aiChatInput.style.height = `${Math.min(aiChatInput.scrollHeight, 160)}px`;
+  });
+  aiChatInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      aiChatForm.requestSubmit();
+    }
+  });
+  aiChatForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = aiChatInput.value.trim();
+    if (!val) return;
+    aiChatInput.value = "";
+    aiChatInput.style.height = "auto";
+    sendAiPrompt(val);
+  });
   $("closeSettingsBtn").addEventListener("click", closeSettings);
   $("cancelSettingsBtn").addEventListener("click", closeSettings);
   $("saveSettingsBtn").addEventListener("click", saveSettings);
@@ -782,16 +1421,16 @@
     appState = await res.json();
   });
 
-  // Intercept plain clicks on result/browse/picker links to open inside the viewer bar
+  // Intercept plain clicks on result/browse/picker/AI source links to open inside the viewer bar
   document.addEventListener("click", (e) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    const link = e.target.closest("a.result-title, a.picker-card, a.browse-card");
+    const link = e.target.closest("a.result-title, a.picker-card, a.browse-card, a.ai-source-card, a.ai-cite");
     if (!link) return;
     const href = link.getAttribute("href");
     if (!href || href === "#") return;
     e.preventDefault();
-    const titleEl = link.querySelector(".result-title, .browse-card-title");
-    const label = (titleEl ? titleEl.textContent : link.textContent).trim();
+    const titleEl = link.querySelector(".result-title, .browse-card-title, .ai-source-title");
+    const label = (link.dataset.title || (titleEl ? titleEl.textContent : link.textContent)).trim();
     openInViewer(href, `${label} — ${href}`);
   });
 
