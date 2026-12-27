@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Duck Search - Offline search engine for local HTML folders and Kiwix .zim files.
+Offline Mallards - Offline search engine for local HTML folders and Kiwix .zim files.
 Zero external Python dependencies (uses Python stdlib + kiwix-serve).
 """
 
@@ -1112,7 +1112,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
 def main() -> None:
     port = int(APP.config.get("port", 8080))
     server = ThreadingHTTPServer(("127.0.0.1", port), DuckRequestHandler)
-    print(f"🦆 Duck Search running at http://127.0.0.1:{port}")
+    print(f"🦆 Offline Mallards running at http://127.0.0.1:{port}")
     if APP.kiwix_error:
         print(f"[kiwix] {APP.kiwix_error}")
 

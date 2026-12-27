@@ -10,7 +10,7 @@ set "PID="
 for /f "tokens=*" %%P in ('powershell -NoProfile -Command "(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*server.py*' -and $_.Name -like 'python*' } | Select-Object -First 1 -ExpandProperty ProcessId)"') do set "PID=%%P"
 
 echo ==================================
-echo   Duck Search Launcher (Windows)
+echo   Offline Mallards Launcher (Windows)
 echo ==================================
 if defined PID (
     echo   Status: RUNNING (PID !PID!^)
@@ -19,21 +19,21 @@ if defined PID (
     echo   Status: STOPPED
 )
 echo.
-echo   1^) Start Duck Search
-echo   2^) Stop Duck Search
+echo   1^) Start Offline Mallards
+echo   2^) Stop Offline Mallards
 echo.
 set /p "CHOICE=Choose an option (1 or 2): "
 
 if "%CHOICE%"=="1" (
     if defined PID (
         echo.
-        echo Duck Search is already running at %URL% (PID !PID!^).
+        echo Offline Mallards is already running at %URL% (PID !PID!^).
         pause
         exit /b 0
     )
     echo.
-    echo Starting Duck Search...
-    start "Duck Search" /min python "%SERVER%"
+    echo Starting Offline Mallards...
+    start "Offline Mallards" /min python "%SERVER%"
     timeout /t 2 /nobreak >nul
     echo Started! Open: %URL%
     pause
@@ -43,12 +43,12 @@ if "%CHOICE%"=="1" (
 if "%CHOICE%"=="2" (
     if not defined PID (
         echo.
-        echo Duck Search is not currently running.
+        echo Offline Mallards is not currently running.
         pause
         exit /b 0
     )
     echo.
-    echo Stopping Duck Search (PID !PID!^)...
+    echo Stopping Offline Mallards (PID !PID!^)...
     taskkill /PID !PID! /T /F >nul 2>&1
     taskkill /IM kiwix-serve.exe /F >nul 2>&1
     echo Stopped!

@@ -3,16 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Duck Search</title>
+  <title>Offline Mallards</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <!-- Top Bar (always visible) -->
   <header id="topbar" class="topbar">
     <div class="topbar-left">
-      <a href="/" id="headerLogo" class="header-logo hidden" aria-label="Duck Search Home">
+      <a href="/" id="headerLogo" class="header-logo hidden" aria-label="Offline Mallards Home">
         <span class="duck-mark">🦆</span>
-        <span class="brand-text">Duck Search</span>
+        <span class="brand-text">Offline Mallards</span>
       </a>
       <form id="headerSearchForm" class="header-search-form hidden" autocomplete="off">
         <input id="headerSearchInput" type="search" placeholder="Search or type duck_soccer.com / duck.wiki..." />
@@ -48,9 +48,9 @@
         <div class="hero-logo">
           <span class="hero-duck">🦆</span>
           <h1 class="hero-title">
-            <span class="c1">D</span><span class="c2">u</span><span class="c3">c</span><span class="c4">k</span>
+            <span class="c1">O</span><span class="c2">f</span><span class="c3">f</span><span class="c4">l</span><span class="c5">i</span><span class="c1">n</span><span class="c3">e</span>
             <span class="space"> </span>
-            <span class="c5">S</span><span class="c1">e</span><span class="c3">a</span><span class="c2">r</span><span class="c4">c</span><span class="c5">h</span>
+            <span class="c2">M</span><span class="c4">a</span><span class="c5">l</span><span class="c1">l</span><span class="c3">a</span><span class="c2">r</span><span class="c4">d</span><span class="c5">s</span>
           </h1>
         </div>
         <form id="homeSearchForm" class="home-search-form" autocomplete="off">
@@ -61,7 +61,7 @@
           <input id="homeSearchInput" type="search" placeholder="Search or try duck_soccer.com or duck.wiki..." autofocus />
         </form>
         <div class="hero-actions">
-          <button id="homeSubmitBtn" class="primary-btn">Duck Search</button>
+          <button id="homeSubmitBtn" class="primary-btn">Offline Mallards</button>
           <button id="homeBrowseBtn" class="secondary-btn">Browse HTML &amp; Kiwix</button>
         </div>
         <p id="statusLine" class="status-line"></p>
@@ -144,7 +144,7 @@
   <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
     <div class="modal-card">
       <div class="modal-header">
-        <h2 id="settingsTitle">Duck Search Settings</h2>
+        <h2 id="settingsTitle">Offline Mallards Settings</h2>
         <button id="closeSettingsBtn" class="icon-btn" aria-label="Close settings">✕</button>
       </div>
       <div class="modal-body">
@@ -161,7 +161,7 @@
 
         <div class="setting-row">
           <label>Home Wallpaper</label>
-          <p class="setting-help">Shown only on the Duck Search home screen.</p>
+          <p class="setting-help">Shown only on the Offline Mallards home screen.</p>
           <div class="wallpaper-settings">
             <div id="wallpaperPreview" class="wallpaper-preview">
               <span class="wallpaper-empty-text">No custom wallpaper</span>
@@ -182,7 +182,7 @@
         <div class="setting-row">
           <label for="kiwixDirInput">Kiwix Folder Path (.zim files)</label>
           <input id="kiwixDirInput" type="text" class="text-input" placeholder="/home/user/.local/share/kiwix-desktop" />
-          <p class="setting-help">Duck Search automatically discovers all <code>.zim</code> files in this folder.</p>
+          <p class="setting-help">Offline Mallards automatically discovers all <code>.zim</code> files in this folder.</p>
         </div>
 
         <div class="setting-row">
@@ -218,15 +218,15 @@
   <!-- Built-in Website Viewer (URL bar + iframe) -->
   <div id="viewerOverlay" class="viewer-overlay hidden">
     <div class="viewer-bar">
-      <button id="viewerHomeBtn" class="viewer-btn" title="Duck Search Home">🏠</button>
-      <button id="viewerBackBtn" class="viewer-btn" title="Back to Duck Search">←</button>
+      <button id="viewerHomeBtn" class="viewer-btn" title="Offline Mallards Home">🏠</button>
+      <button id="viewerBackBtn" class="viewer-btn" title="Back to Offline Mallards">←</button>
       <form id="viewerUrlForm" class="viewer-url-form" autocomplete="off">
         <input id="viewerUrlInput" type="text" placeholder="Search or enter duck_soccer.com / duck.wiki..." />
       </form>
       <a id="viewerExternalBtn" class="viewer-btn" href="#" target="_blank" rel="noopener" title="Open in full tab">↗</a>
       <button id="viewerCloseBtn" class="viewer-btn" title="Exit website">✕</button>
     </div>
-    <iframe id="viewerFrame" class="viewer-frame" src="about:blank" title="Duck Search Viewer"></iframe>
+    <iframe id="viewerFrame" class="viewer-frame" src="about:blank" title="Offline Mallards Viewer"></iframe>
   </div>
 
   <input id="wallpaperFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif" class="hidden" />

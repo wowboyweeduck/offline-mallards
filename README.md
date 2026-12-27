@@ -1,4 +1,4 @@
-# Duck Search
+# Offline Mallards
 
 An offline, Google-style search engine that searches your **local HTML folders** and **Kiwix `.zim` archives** together—with a customizable **source hierarchy**, **per-file toggles**, and **grouped same-name results**.
 
@@ -6,7 +6,7 @@ An offline, Google-style search engine that searches your **local HTML folders**
 - **Local HTML Apps (`html_files/`):** Drop multi-file HTML projects/games into subfolders. Underscores and hyphens become spaces (e.g., `duck_soccer/` shows up as **Duck Soccer** and matches searching `duck soccer`).
 - **Kiwix `.zim` Search:** Automatically discovers `.zim` files in your configured Kiwix folder and runs a local `kiwix-serve` process behind the scenes.
 - **Hierarchy & Deduplication:** Reorder sources from Settings (⚙️). When multiple sources have a result with the same name, only the highest-priority copy appears by default with an expandable toggle underneath (`Show other results with same name`, customizable!).
-- **Browse Launcher:** Quickly open any local HTML app or Kiwix archive straight from Duck Search.
+- **Browse Launcher:** Quickly open any local HTML app or Kiwix archive straight from Offline Mallards.
 - **Light / Dark Mode:** Toggle anytime in Settings.
 - **Zero Python dependencies:** Uses only Python's standard library plus `kiwix-serve`.
 

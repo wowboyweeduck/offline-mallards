@@ -475,7 +475,7 @@ body.has-home-dark-bg .home-wallpaper-fab {
 
 .hero {
   width: 100%;
-  max-width: 620px;
+  max-width: 680px;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -495,9 +495,10 @@ body.has-home-dark-bg .home-wallpaper-fab {
 }
 
 .hero-title {
-  font-size: 3.4rem;
+  font-size: clamp(2rem, 5vw, 3.2rem);
   font-weight: 700;
   letter-spacing: -0.03em;
+  white-space: nowrap;
 }
 
 .hero-title .c1 { color: #4285f4; }
