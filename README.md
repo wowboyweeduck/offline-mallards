@@ -8,7 +8,7 @@ I once used kiwix and thought i was a very good offline search engine but the on
 
 ## How i built this
 
-When i was going to build it i ran into a wall sure i can code python and some html css and javascript so i left the project for a while.But then i realized how good this idea could have been for most people with limited internet.I pitched my ideas and features to google and it made the project.After i co created Offline mallards with ai decided to make it open source knowing that most people would want to add more stuff or remake it or do whatever they want to it.
+When i was going to build it i ran into a wall sure i can code python and some html css and javascript so i left the project for a while.But then i realized how good this idea could have been for most people with limited internet.I pitched my ideas and features to gemini and it made the project.After i co created Offline mallards with ai decided to make it open source knowing that most people would want to add more stuff or remake it or do whatever they want to it.
 
 
 
