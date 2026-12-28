@@ -2,23 +2,16 @@
 
 An offline, Google-style search engine and media hub that indexes local HTML folders and Kiwix `.zim` archives in one place, complete with local video playback (**DuckTube**), URL-style shortcuts, and optional **Ollama AI Mode**.
 
+
 ## Why I Built This
 
-I once used kiwix and thought i was a very good offline search engine but the only problem was that it only accepted a specific file type so i thought "why not make a offline google" so i added features that most search engines have like imagine (website).com i thought why not make it that you can use .com domains in my project and also added a local ai mode and more
+I once used kiwix and thought it was a very good offline search engine but the only problem was that it only accepted a specific file type so i thought "why not make an offline google" so i added features that most search engines have like imagine (website). com i thought why not make it that you can use .com domains in my project and also added a local ai mode and more
 
 ## How i built this
 
-When i was going to build it i ran into a wall sure i can code python and some html css and javascript so i left the project for a while.But then i realized how good this idea could have been for most people with limited internet.I pitched my ideas and features to gemini and it made the project.After i co created Offline mallards with ai decided to make it open source knowing that most people would want to add more stuff or remake it or do whatever they want to it.
+When i was going to build it i ran into a wall sure i can code python and some html css and javascript so i left the project for a while. But then i realized how good this idea could have been for most people with limited internet. I pitched my ideas and features to gemini and it made the project. After i co created Offline mallards with ai decided to make it open source knowing that most people would want to add more stuff or remake it or do whatever they want to it.
 
 
-
-## Screenshots
-
-<!-- Replace these paths after uploading your images to a screenshots/ folder, or drag and drop images directly into the GitHub editor -->
-![Home Screen](screenshots/home.png)
-![Search Results](screenshots/search.png)
-![DuckTube](screenshots/ducktube.png)
-![AI Mode](screenshots/ai-mode.png)
 
 ## Features
 
@@ -41,9 +34,11 @@ When i was going to build it i ran into a wall sure i can code python and some h
 
 1. **Download the source code** from GitHub (either via `git clone` or by downloading and extracting the ZIP).
 2. **Run the launcher script:**
-   - **Windows:** Double-click `duck.bat`
-   - **Linux / macOS:** Run `./duck.sh` in your terminal
+   - **Windows:** Double-click `duck.bat` (make sure `kiwix-serve.exe` is in your `PATH`).
+   - **Linux / macOS:** Run `./duck.sh` in your terminal.
    - *(Alternatively, run `python3 server.py` directly on either OS.)*
 3. **Open the app:** Go to `http://127.0.0.1:8080` in your browser and click the gear icon to set your Kiwix folder, `html_files` folder, and preferences.
 
+## License
 
+This project is licensed under the [GNU General Public License v3.0](LICENSE).
