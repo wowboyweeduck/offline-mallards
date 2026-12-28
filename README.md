@@ -2,7 +2,7 @@
 
 An offline, Google-style search engine and media hub that indexes local HTML folders and Kiwix `.zim` archives in one place, complete with local video playback (**DuckTube**), URL-style shortcuts, and optional **Ollama AI Mode**.
 
-[!NOTE] Still in development!
+### Still in development!
 
 This app is still in active development! I have checked for bugs and fixed most of them but if there's any bugs please notify me by putting the bug in issues!
 
