@@ -37,8 +37,13 @@ When i was going to build it i ran into a wall sure i can code python and some h
 - `kiwix-serve` (from `kiwix-tools`)
 - [Ollama](https://ollama.com) (optional, only required for AI Mode)
 
-## Quick Start
+## How to Use
 
-```bash
-git clone [https://github.com/wowboyweeduck/offline-mallards.git](https://github.com/wowboyweeduck/offline-mallards.git)
-cd offline-mallards
+1. **Download the source code** from GitHub (either via `git clone` or by downloading and extracting the ZIP).
+2. **Run the launcher script:**
+   - **Windows:** Double-click `duck.bat`
+   - **Linux / macOS:** Run `./duck.sh` in your terminal
+   - *(Alternatively, run `python3 server.py` directly on either OS.)*
+3. **Open the app:** Go to `http://127.0.0.1:8080` in your browser and click the gear icon to set your Kiwix folder, `html_files` folder, and preferences.
+
+
