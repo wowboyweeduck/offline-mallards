@@ -29,6 +29,9 @@
   let activeResFilter = "all";
   let currentVideo = null;
   let currentQuality = "";
+  let activeLoadedMetadataHandler = null;
+  let pendingSeekTime = null;
+  let pendingWasPaused = null;
 
   function applyTheme(theme) {
     const t = theme === "dark" ? "dark" : "light";
@@ -141,10 +144,26 @@
     });
   }
 
+  function clearPendingQualityListener() {
+    if (activeLoadedMetadataHandler) {
+      dtVideoPlayer.removeEventListener("loadedmetadata", activeLoadedMetadataHandler);
+      activeLoadedMetadataHandler = null;
+    }
+  }
+
   function switchQuality(res, keepTime = true) {
     if (!currentVideo || !currentVideo.qualities[res]) return;
-    const prevTime = keepTime ? dtVideoPlayer.currentTime || 0 : 0;
-    const wasPaused = dtVideoPlayer.paused;
+    if (keepTime && res === currentQuality && dtVideoPlayer.src) return;
+    const prevTime = keepTime
+      ? (pendingSeekTime !== null ? pendingSeekTime : (dtVideoPlayer.currentTime || 0))
+      : 0;
+    const wasPaused = keepTime
+      ? (pendingWasPaused !== null ? pendingWasPaused : dtVideoPlayer.paused)
+      : false;
+
+    clearPendingQualityListener();
+    pendingSeekTime = keepTime ? prevTime : null;
+    pendingWasPaused = keepTime ? wasPaused : null;
 
     currentQuality = res;
     const qInfo = currentVideo.qualities[res];
@@ -157,14 +176,19 @@
     });
 
     const onLoaded = () => {
-      if (keepTime && prevTime > 0 && prevTime < dtVideoPlayer.duration) {
-        dtVideoPlayer.currentTime = prevTime;
+      clearPendingQualityListener();
+      const targetTime = pendingSeekTime;
+      const wasPausedFinal = pendingWasPaused;
+      pendingSeekTime = null;
+      pendingWasPaused = null;
+      if (keepTime && targetTime > 0 && targetTime < dtVideoPlayer.duration) {
+        dtVideoPlayer.currentTime = targetTime;
       }
-      if (!keepTime || !wasPaused) {
+      if (!keepTime || !wasPausedFinal) {
         dtVideoPlayer.play().catch(() => {});
       }
-      dtVideoPlayer.removeEventListener("loadedmetadata", onLoaded);
     };
+    activeLoadedMetadataHandler = onLoaded;
     dtVideoPlayer.addEventListener("loadedmetadata", onLoaded);
   }
 
@@ -193,6 +217,9 @@
   }
 
   function closeWatch() {
+    clearPendingQualityListener();
+    pendingSeekTime = null;
+    pendingWasPaused = null;
     currentVideo = null;
     dtVideoPlayer.pause();
     dtVideoPlayer.removeAttribute("src");
@@ -202,8 +229,17 @@
   }
 
   async function loadVideos(query = "") {
-    const res = await fetch(`/api/ducktube?q=${encodeURIComponent(query)}`);
-    dtData = await res.json();
+    try {
+      const res = await fetch(`/api/ducktube?q=${encodeURIComponent(query)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      dtData = await res.json();
+    } catch (err) {
+      dtStorageHeadline.textContent = "Could not load videos";
+      dtStorageSub.textContent = ` · ${err.message || err}`;
+      dtVideoGrid.innerHTML = "";
+      dtEmptyState.classList.remove("hidden");
+      return;
+    }
     renderStorage(dtData.storage, dtData.vids_dir);
     renderGrid();
     if (currentVideo) {
@@ -245,13 +281,19 @@
   });
 
   dtThemeBtn.addEventListener("click", async () => {
-    const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    const prev = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    const next = prev === "dark" ? "light" : "dark";
     applyTheme(next);
-    await fetch("/api/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ theme: next }),
-    });
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ theme: next }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch {
+      applyTheme(prev);
+    }
   });
 
   // Init

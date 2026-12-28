@@ -49,8 +49,9 @@
   let aiThinkingEnabled = true;
   let aiWebSearchEnabled = true;
   let aiCurrentModel = "";
-  let aiCurrentZim = "";
+  let aiCurrentZim = null;
   let aiConversation = [];
+  let aiChatSessionId = 0;
   let aiAbortController = null;
   let ollamaModelsCache = [];
   const statusLine = $("statusLine");
@@ -198,7 +199,12 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
       });
-      appState = await res.json();
+      const data = await res.json();
+      if (!res.ok || !data?.config) {
+        showToast(data?.error || "Could not update home background.");
+        return;
+      }
+      appState = data;
       updateWallpaperPreview();
       applyHomeWallpaper();
       syncColorControls();
@@ -317,8 +323,24 @@
       wikiPickerList.innerHTML = "";
     }
 
-    const res = await fetch(`/api/resolve?input=${encodeURIComponent(q)}`);
-    const data = await res.json();
+    let data;
+    try {
+      const res = await fetch(`/api/resolve?input=${encodeURIComponent(q)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      data = await res.json();
+    } catch (err) {
+      if (cleanedLower.endsWith(".wiki")) {
+        wikiPickerTitle.textContent = `Could not resolve "${q}"`;
+        wikiPickerSub.textContent = "Server request failed.";
+        wikiPickerList.innerHTML = `<div class="empty-state"><p>Could not reach the server (${escapeHtml(err.message || err)}). Please try again.</p></div>`;
+      } else {
+        showView("results");
+        resultsMeta.textContent = `Shortcut: ${q}`;
+        resultsList.innerHTML = `<div class="empty-state"><p>Could not resolve shortcut (${escapeHtml(err.message || err)}).</p></div>`;
+      }
+      showToast("Request failed. Is Offline Mallards running?");
+      return;
+    }
 
     if (data.type === "html_redirect") {
       showToast(`Opening ${data.name}...`);
@@ -343,15 +365,20 @@
       lastWikiTerm = data.term;
       showView("wikiPicker");
       wikiPickerTitle.textContent = `Choose a wiki for "${data.term}"`;
+      const kiwixErrHtml = data.kiwix_error
+        ? `<div class="empty-state" style="margin-bottom:12px;"><p><strong>Kiwix error:</strong> ${escapeHtml(data.kiwix_error)}</p></div>`
+        : "";
       if (!data.matches.length) {
-        wikiPickerSub.textContent = `No enabled Kiwix archive has an exact page named "${data.term}".`;
-        wikiPickerList.innerHTML = `
+        wikiPickerSub.textContent = data.kiwix_error
+          ? "Kiwix search encountered an error."
+          : `No enabled Kiwix archive has an exact page named "${data.term}".`;
+        wikiPickerList.innerHTML = kiwixErrHtml + `
           <div class="empty-state">
             <p>Try searching all results below, or check your enabled Kiwix files in Settings (⚙️).</p>
           </div>`;
       } else {
         wikiPickerSub.textContent = `${data.matches.length} wiki archive${data.matches.length === 1 ? "" : "s"} matched — ordered by your hierarchy.`;
-        wikiPickerList.innerHTML = data.matches.map((m, idx) => `
+        wikiPickerList.innerHTML = kiwixErrHtml + data.matches.map((m, idx) => `
           <a class="picker-card" href="${escapeHtml(m.url)}">
             <div class="result-source-row">
               <span class="source-badge">#${idx + 1} · ${escapeHtml(m.source_name)}</span>
@@ -368,20 +395,30 @@
   }
 
   async function loadConfig() {
-    const res = await fetch("/api/config");
-    appState = await res.json();
-    applyTheme(appState.config.theme);
-    applyHomeWallpaper();
-    syncAiAvailability();
-    const s = appState.stats;
-    statusLine.textContent = `${s.html_app_count} HTML app${s.html_app_count === 1 ? "" : "s"} · ${s.enabled_zim_count}/${s.zim_count} Kiwix archives enabled (${s.zim_total_size})`;
-    return appState;
+    try {
+      const res = await fetch("/api/config");
+      const data = await res.json();
+      if (!res.ok || !data?.config) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      appState = data;
+      applyTheme(appState.config.theme);
+      applyHomeWallpaper();
+      syncAiAvailability();
+      const s = appState.stats;
+      statusLine.textContent = `${s.html_app_count} HTML app${s.html_app_count === 1 ? "" : "s"} · ${s.enabled_zim_count}/${s.zim_count} Kiwix archives enabled (${s.zim_total_size})`;
+      return appState;
+    } catch (err) {
+      statusLine.textContent = "Could not connect to Offline Mallards server.";
+      showToast(`Failed to load settings (${err.message || err}).`);
+      return null;
+    }
   }
 
   function getSelectedAiZimLabel(overrideFname = null) {
     const fname = overrideFname !== null
       ? overrideFname
-      : (aiCurrentZim || appState?.config?.ollama_search_zim || "");
+      : (aiCurrentZim !== null ? aiCurrentZim : (appState?.config?.ollama_search_zim || ""));
     if (!fname) return "";
     const match = (appState?.sources || []).find((s) => s.type === "zim" && (s.filename === fname || s.id === fname));
     return match ? (match.book_title || match.name || fname) : fname;
@@ -395,11 +432,18 @@
       const val = z.filename || z.id;
       opt.value = val;
       opt.textContent = `${z.book_title || z.name}${z.enabled ? "" : " (disabled)"}`;
+      if (!z.enabled) {
+        opt.disabled = true;
+      }
       aiZimSelect.appendChild(opt);
     });
-    if (aiCurrentZim && [...aiZimSelect.options].some((o) => o.value === aiCurrentZim)) {
+    const matchedOpt = aiCurrentZim
+      ? [...aiZimSelect.options].find((o) => o.value === aiCurrentZim && !o.disabled)
+      : null;
+    if (matchedOpt) {
       aiZimSelect.value = aiCurrentZim;
     } else {
+      if (aiCurrentZim) aiCurrentZim = "";
       aiZimSelect.value = "";
     }
   }
@@ -414,8 +458,8 @@
     if (!aiCurrentModel && appState?.config?.ollama_model) {
       aiCurrentModel = appState.config.ollama_model;
     }
-    if (!aiCurrentZim && appState?.config?.ollama_search_zim) {
-      aiCurrentZim = appState.config.ollama_search_zim;
+    if (aiCurrentZim === null) {
+      aiCurrentZim = appState?.config?.ollama_search_zim || "";
     }
     populateAiZimSelect();
     const zimLabel = getSelectedAiZimLabel();
@@ -583,11 +627,17 @@
     return mode === "unicode" ? "unicode" : "latex";
   }
 
+  const katexCache = new Map();
+
   function renderLatexSafe(expr, displayMode) {
     const cleanExpr = String(expr || "").trim();
     if (!cleanExpr) return "";
     if (!window.katex || typeof window.katex.renderToString !== "function") {
       return escapeHtml(cleanExpr);
+    }
+    const cacheKey = (displayMode ? "D:" : "I:") + cleanExpr;
+    if (katexCache.has(cacheKey)) {
+      return katexCache.get(cacheKey);
     }
     try {
       const rendered = window.katex.renderToString(cleanExpr, {
@@ -595,7 +645,12 @@
         throwOnError: false,
         strict: false,
       });
-      return displayMode ? `<div class="ai-math-block">${rendered}</div>` : rendered;
+      const out = displayMode ? `<div class="ai-math-block">${rendered}</div>` : rendered;
+      if (katexCache.size >= 500) {
+        katexCache.delete(katexCache.keys().next().value);
+      }
+      katexCache.set(cacheKey, out);
+      return out;
     } catch (_err) {
       return escapeHtml(cleanExpr);
     }
@@ -690,13 +745,13 @@
 
     let htmlStr = out.join("\n");
     codeBlocks.forEach((block, i) => {
-      htmlStr = htmlStr.replace(`@@CODEBLOCK_${i}@@`, block);
+      htmlStr = htmlStr.replace(`@@CODEBLOCK_${i}@@`, () => block);
     });
     mathBlocks.forEach((block, i) => {
-      htmlStr = htmlStr.replace(`@@MATHBLOCK_${i}@@`, block);
+      htmlStr = htmlStr.replace(`@@MATHBLOCK_${i}@@`, () => block);
     });
     inlineMaths.forEach((expr, i) => {
-      htmlStr = htmlStr.replace(`@@MATHINLINE_${i}@@`, expr);
+      htmlStr = htmlStr.replace(`@@MATHINLINE_${i}@@`, () => expr);
     });
     return htmlStr;
   }
@@ -713,6 +768,7 @@
   }
 
   function resetAiChat(keepDefaults = true) {
+    aiChatSessionId += 1;
     if (aiAbortController) {
       aiAbortController.abort();
       aiAbortController = null;
@@ -736,10 +792,17 @@
     aiStopBtn.classList.toggle("hidden", !streaming);
   }
 
-  async function openAiModeWithPrompt(prompt) {
+  async function openAiModeWithPrompt(prompt, pushUrl = true) {
     if (!appState?.config?.ollama_enabled) {
       showToast("Enable Ollama AI Mode in Settings first.");
       return;
+    }
+    setAiModeActive(true);
+    if (pushUrl) {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("view") !== "ai" || params.has("q")) {
+        history.pushState({}, "", "/?view=ai");
+      }
     }
     showView("ai");
     syncAiAvailability();
@@ -747,7 +810,9 @@
       aiThinkingEnabled = true;
       aiWebSearchEnabled = true;
       aiCurrentModel = appState?.config?.ollama_model || (ollamaModelsCache[0]?.name || "");
-      aiCurrentZim = appState?.config?.ollama_search_zim || "";
+      if (aiCurrentZim === null) {
+        aiCurrentZim = appState?.config?.ollama_search_zim || "";
+      }
     }
     if (!ollamaModelsCache.length) {
       await loadOllamaModels();
@@ -780,7 +845,10 @@
     userMsgEl.innerHTML = `<div class="ai-user-bubble">${escapeHtml(text)}</div>`;
     aiMessages.appendChild(userMsgEl);
 
-    aiConversation.push({ role: "user", content: text });
+    const sessionId = aiChatSessionId;
+    const userEntry = { role: "user", content: text };
+    aiConversation.push(userEntry);
+    let assistantPushed = false;
 
     // Assistant card
     const card = document.createElement("div");
@@ -825,6 +893,9 @@
     let rawThinking = "";
     let rawContent = "";
     let activeSources = [];
+    let renderTimer = null;
+    let renderRaf = null;
+    let lastRenderAt = 0;
 
     const renderState = () => {
       const parsedInline = splitThinkTags(rawContent);
@@ -836,6 +907,36 @@
       answerEl.innerHTML = renderAiMarkdown(parsedInline.content, activeSources);
     };
 
+    const scheduleRender = () => {
+      if (renderTimer || renderRaf) return;
+      const elapsed = performance.now() - lastRenderAt;
+      const run = () => {
+        renderTimer = null;
+        renderRaf = requestAnimationFrame(() => {
+          renderRaf = null;
+          lastRenderAt = performance.now();
+          renderState();
+          scrollBottom();
+        });
+      };
+      if (elapsed >= 80) {
+        run();
+      } else {
+        renderTimer = setTimeout(run, 80 - elapsed);
+      }
+    };
+
+    const cancelScheduledRender = () => {
+      if (renderTimer) {
+        clearTimeout(renderTimer);
+        renderTimer = null;
+      }
+      if (renderRaf) {
+        cancelAnimationFrame(renderRaf);
+        renderRaf = null;
+      }
+    };
+
     try {
       const res = await fetch("/api/ai/chat", {
         method: "POST",
@@ -845,7 +946,7 @@
           model: activeModel,
           thinking: aiThinkingEnabled,
           web_search: aiWebSearchEnabled,
-          search_zim: aiCurrentZim,
+          search_zim: aiCurrentZim !== null ? aiCurrentZim : (appState?.config?.ollama_search_zim || ""),
         }),
         signal: controller.signal,
       });
@@ -896,13 +997,11 @@
           } else if (evt.type === "thinking") {
             rawThinking += evt.delta || "";
             statusEl.innerHTML = `<span class="ai-spinner"></span> Thinking...`;
-            renderState();
-            scrollBottom();
+            scheduleRender();
           } else if (evt.type === "content") {
             rawContent += evt.delta || "";
             statusEl.innerHTML = `<span class="ai-spinner"></span> Writing...`;
-            renderState();
-            scrollBottom();
+            scheduleRender();
           } else if (evt.type === "error") {
             errorEl.textContent = evt.error || "Unknown error.";
             errorEl.classList.remove("hidden");
@@ -914,12 +1013,15 @@
         }
       }
 
+      cancelScheduledRender();
       const finalParsed = splitThinkTags(rawContent);
       const finalAssistantText = finalParsed.content.trim();
-      if (finalAssistantText) {
+      if (finalAssistantText && sessionId === aiChatSessionId) {
         aiConversation.push({ role: "assistant", content: finalAssistantText });
+        assistantPushed = true;
       }
       renderState();
+      scrollBottom();
       if (!thinkingBox.classList.contains("hidden") && finalAssistantText) {
         thinkingBox.open = false;
       }
@@ -927,19 +1029,51 @@
         statusEl.textContent = errorEl.classList.contains("hidden") ? "Done" : "";
       }
     } catch (err) {
+      cancelScheduledRender();
+      const partialText = splitThinkTags(rawContent).content.trim();
+      if (rawContent || rawThinking) {
+        renderState();
+      }
       if (err.name === "AbortError") {
         statusEl.textContent = "Stopped";
+        if (partialText && sessionId === aiChatSessionId) {
+          aiConversation.push({ role: "assistant", content: partialText });
+          assistantPushed = true;
+        }
       } else {
         statusEl.textContent = "";
         errorEl.textContent = `Connection error: ${err.message || err}`;
         errorEl.classList.remove("hidden");
       }
     } finally {
+      cancelScheduledRender();
+      if (
+        sessionId === aiChatSessionId &&
+        !assistantPushed &&
+        aiConversation.length &&
+        aiConversation[aiConversation.length - 1] === userEntry
+      ) {
+        aiConversation.pop();
+      }
       if (aiAbortController === controller) {
         aiAbortController = null;
       }
       setAiStreamingUi(false);
     }
+  }
+
+  async function runNonAiSearch(query, pushUrl = true) {
+    const q = (query || "").trim();
+    if (!q) {
+      if (pushUrl) history.pushState({}, "", "/");
+      showView("home");
+      homeSearchInput.focus();
+      return;
+    }
+    if (isUrlShortcut(q)) {
+      return runShortcut(q, pushUrl);
+    }
+    return runRegularSearch(q, pushUrl);
   }
 
   async function runSearch(query, pushUrl = true) {
@@ -953,12 +1087,9 @@
     if (aiModeActive && appState?.config?.ollama_enabled) {
       homeSearchInput.value = q;
       headerSearchInput.value = q;
-      return openAiModeWithPrompt(q);
+      return openAiModeWithPrompt(q, pushUrl);
     }
-    if (isUrlShortcut(q)) {
-      return runShortcut(q, pushUrl);
-    }
-    return runRegularSearch(q, pushUrl);
+    return runNonAiSearch(q, pushUrl);
   }
 
   async function runRegularSearch(query, pushUrl = true) {
@@ -978,23 +1109,43 @@
     resultsMeta.textContent = "Searching...";
     resultsList.innerHTML = "";
 
-    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-    const data = await res.json();
+    let data;
+    try {
+      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      data = await res.json();
+    } catch (err) {
+      resultsMeta.textContent = "Search failed";
+      resultsList.innerHTML = `
+        <div class="empty-state">
+          <p>Could not complete search (${escapeHtml(err.message || err)}).</p>
+          <p style="margin-top:8px;font-size:0.86rem;">Make sure Offline Mallards is running and try again.</p>
+        </div>`;
+      return;
+    }
 
     const dupLabel = data.duplicate_label || "Show other results with same name";
     resultsMeta.textContent = `${data.total_grouped} result${data.total_grouped === 1 ? "" : "s"} (${data.elapsed_ms} ms)` +
       (data.total_raw > data.total_grouped ? ` · ${data.total_raw - data.total_grouped} same-name duplicate${data.total_raw - data.total_grouped === 1 ? "" : "s"} grouped` : "");
 
-    if (!data.results.length) {
-      resultsList.innerHTML = `
-        <div class="empty-state">
-          <p>No results found for <strong>${escapeHtml(q)}</strong>.</p>
-          <p style="margin-top:8px;font-size:0.86rem;">Check Settings (⚙️) to make sure your Kiwix files and HTML folder are enabled.</p>
-        </div>`;
-      return;
+    resultsList.innerHTML = "";
+    if (data.kiwix_error) {
+      const warn = document.createElement("div");
+      warn.className = "empty-state";
+      warn.style.marginBottom = "12px";
+      warn.innerHTML = `<p><strong>Kiwix search warning:</strong> ${escapeHtml(data.kiwix_error)}</p>`;
+      resultsList.appendChild(warn);
     }
 
-    resultsList.innerHTML = "";
+    if (!data.results.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.innerHTML = `
+        <p>No results found for <strong>${escapeHtml(q)}</strong>.</p>
+        <p style="margin-top:8px;font-size:0.86rem;">Check Settings (⚙️) to make sure your Kiwix files and HTML folder are enabled.</p>`;
+      resultsList.appendChild(empty);
+      return;
+    }
     data.results.forEach((item, idx) => {
       const card = document.createElement("article");
       card.className = "result-card";
@@ -1050,11 +1201,21 @@
     });
   }
 
-  async function openBrowse() {
-    history.pushState({}, "", "/?view=browse");
+  async function openBrowse(pushUrl = true) {
+    if (pushUrl) history.pushState({}, "", "/?view=browse");
     showView("browse");
-    const res = await fetch("/api/browse");
-    const data = await res.json();
+    let data;
+    try {
+      const res = await fetch("/api/browse");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      data = await res.json();
+    } catch (err) {
+      browseStats.textContent = "Error loading library";
+      const errHtml = `<div class="empty-state">Could not load offline library (${escapeHtml(err.message || err)}).</div>`;
+      browseHtmlGrid.innerHTML = errHtml;
+      browseZimGrid.innerHTML = errHtml;
+      return;
+    }
 
     browseStats.textContent = `${data.stats.html_app_count} HTML · ${data.stats.zim_count} Kiwix (${data.stats.zim_total_size})`;
 
@@ -1152,7 +1313,8 @@
   }
 
   async function openSettings() {
-    await loadConfig();
+    const loaded = await loadConfig();
+    if (!loaded) return;
     draftTheme = appState.config.theme || "light";
     draftSources = appState.sources.map((s) => ({ ...s }));
 
@@ -1228,7 +1390,12 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      appState = await res.json();
+      const data = await res.json();
+      if (!res.ok || !data?.config) {
+        showToast(data?.error || `Failed to save settings (HTTP ${res.status}).`);
+        return;
+      }
+      appState = data;
       applyTheme(appState.config.theme);
       applyHomeWallpaper();
       aiCurrentModel = appState.config.ollama_model || aiCurrentModel;
@@ -1239,10 +1406,15 @@
       settingsModal.classList.add("hidden");
       showToast("Settings saved!");
 
-      // Refresh current view
+      // Refresh current view without re-sending AI prompts
       const params = new URLSearchParams(window.location.search);
-      if (params.get("q")) runSearch(params.get("q"), false);
-      else if (params.get("view") === "browse") openBrowse();
+      if (currentView === "results" || currentView === "wikiPicker") {
+        if (params.get("q")) runNonAiSearch(params.get("q"), false);
+      } else if (currentView === "browse") {
+        openBrowse(false);
+      }
+    } catch (err) {
+      showToast(`Failed to save settings (${err.message || err}).`);
     } finally {
       saveBtn.disabled = false;
       saveBtn.textContent = "Save Settings";
@@ -1267,8 +1439,8 @@
     homeSearchInput.focus();
   });
 
-  $("browseBtn").addEventListener("click", openBrowse);
-  $("homeBrowseBtn").addEventListener("click", openBrowse);
+  $("browseBtn").addEventListener("click", () => openBrowse(true));
+  $("homeBrowseBtn").addEventListener("click", () => openBrowse(true));
   wikiSearchFallbackBtn.addEventListener("click", () => runRegularSearch(lastWikiTerm, true));
   $("settingsBtn").addEventListener("click", openSettings);
 
@@ -1458,7 +1630,12 @@
   removeWallpaperBtn.addEventListener("click", async () => {
     try {
       const res = await fetch("/api/wallpaper", { method: "DELETE" });
-      appState = await res.json();
+      const data = await res.json();
+      if (!res.ok || !data?.config) {
+        showToast(data?.error || "Failed to remove wallpaper.");
+        return;
+      }
+      appState = data;
       updateWallpaperPreview();
       applyHomeWallpaper();
       syncColorControls();
@@ -1475,14 +1652,24 @@
   });
 
   $("themeQuickBtn").addEventListener("click", async () => {
-    const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    const prev = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    const next = prev === "dark" ? "light" : "dark";
     applyTheme(next);
-    const res = await fetch("/api/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ theme: next }),
-    });
-    appState = await res.json();
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ theme: next }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.config) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      appState = data;
+    } catch {
+      applyTheme(prev);
+      showToast("Could not save theme change.");
+    }
   });
 
   // Intercept plain clicks on result/browse/picker/AI source links to open inside the viewer bar
@@ -1515,16 +1702,26 @@
 
   window.addEventListener("popstate", () => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get("q")) runSearch(params.get("q"), false);
-    else if (params.get("view") === "browse") openBrowse();
-    else showView("home");
+    if (params.get("q")) {
+      setAiModeActive(false);
+      runNonAiSearch(params.get("q"), false);
+    } else if (params.get("view") === "browse") {
+      openBrowse(false);
+    } else if (params.get("view") === "ai" && appState?.config?.ollama_enabled) {
+      setAiModeActive(true);
+      showView("ai");
+      ensureAiEmptyState();
+    } else {
+      showView("home");
+    }
   });
 
   // Init
   loadConfig().then(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get("q")) runSearch(params.get("q"), false);
-    else if (params.get("view") === "browse") openBrowse();
+    if (params.get("q")) runNonAiSearch(params.get("q"), false);
+    else if (params.get("view") === "browse") openBrowse(false);
+    else if (params.get("view") === "ai" && appState?.config?.ollama_enabled) openAiModeWithPrompt("", false);
     else showView("home");
   });
 })();

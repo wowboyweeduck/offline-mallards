@@ -7,6 +7,7 @@ Zero external Python dependencies (uses Python stdlib + kiwix-serve).
 from __future__ import annotations
 
 import atexit
+import collections
 import concurrent.futures
 import html
 import json
@@ -18,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -300,7 +302,21 @@ class DuckSearchApp:
         return defaults
 
     def _save_config(self) -> None:
-        CONFIG_PATH.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
+        with self.lock:
+            data = json.dumps(self.config, indent=2)
+            fd, tmp_name = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=str(BASE_DIR))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(data)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_name, CONFIG_PATH)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
 
     def ensure_vids_dirs(self) -> Path:
         vids_dir = resolve_dir(self.config.get("vids_dir", DEFAULT_VIDS_DIR))
@@ -320,10 +336,13 @@ class DuckSearchApp:
 
         # Pre-index root thumbnails
         root_thumbs: dict[str, str] = {}
-        if vids_dir.is_dir():
-            for child in vids_dir.iterdir():
-                if child.is_file() and child.suffix.lower() in THUMB_EXTS:
-                    root_thumbs[normalize_title(child.stem)] = "/media/_root/" + urllib.parse.quote(child.name)
+        try:
+            if vids_dir.is_dir():
+                for child in vids_dir.iterdir():
+                    if child.is_file() and child.suffix.lower() in THUMB_EXTS:
+                        root_thumbs[normalize_title(child.stem)] = "/media/_root/" + urllib.parse.quote(child.name)
+        except OSError:
+            pass
 
         for res in DUCKTUBE_RESOLUTIONS:
             res_dir = vids_dir / res
@@ -331,12 +350,17 @@ class DuckSearchApp:
             res_count = 0
             res_thumbs: dict[str, str] = {}
 
-            if res_dir.is_dir():
-                for child in res_dir.iterdir():
+            try:
+                res_entries = list(res_dir.iterdir()) if res_dir.is_dir() else []
+            except OSError:
+                res_entries = []
+
+            if res_entries:
+                for child in res_entries:
                     if child.is_file() and child.suffix.lower() in THUMB_EXTS:
                         res_thumbs[normalize_title(child.stem)] = f"/media/{res}/" + urllib.parse.quote(child.name)
 
-                for child in sorted(res_dir.iterdir(), key=lambda p: p.name.lower()):
+                for child in sorted(res_entries, key=lambda p: p.name.lower()):
                     if not child.is_file() or child.name.startswith("."):
                         continue
                     if child.suffix.lower() not in VIDEO_EXTS:
@@ -422,10 +446,14 @@ class DuckSearchApp:
 
     def discover_zim_files(self) -> list[dict[str, Any]]:
         kiwix_dir = resolve_dir(self.config["kiwix_dir"])
-        if not kiwix_dir.exists() or not kiwix_dir.is_dir():
+        try:
+            if not kiwix_dir.exists() or not kiwix_dir.is_dir():
+                return []
+            entries = sorted(kiwix_dir.iterdir(), key=lambda p: default_zim_sort_key(p.name))
+        except OSError:
             return []
         zims: list[dict[str, Any]] = []
-        for entry in sorted(kiwix_dir.iterdir(), key=lambda p: default_zim_sort_key(p.name)):
+        for entry in entries:
             if entry.is_file() and entry.name.lower().endswith(".zim"):
                 try:
                     size = entry.stat().st_size
@@ -444,11 +472,15 @@ class DuckSearchApp:
 
     def discover_html_apps(self) -> list[dict[str, Any]]:
         html_dir = resolve_dir(self.config["html_dir"])
-        if not html_dir.exists() or not html_dir.is_dir():
+        try:
+            if not html_dir.exists() or not html_dir.is_dir():
+                return []
+            entries = sorted(html_dir.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
             return []
 
         apps: list[dict[str, Any]] = []
-        for entry in sorted(html_dir.iterdir(), key=lambda p: p.name.lower()):
+        for entry in entries:
             if entry.name.startswith("."):
                 continue
             if entry.is_dir():
@@ -583,8 +615,10 @@ class DuckSearchApp:
                     )
                     seen_ids.add(fname)
 
+            changed = new_sources != existing_sources or not CONFIG_PATH.exists()
             self.config["sources"] = new_sources
-            self._save_config()
+            if changed:
+                self._save_config()
 
     def _stop_kiwix(self) -> None:
         if self.kiwix_proc and self.kiwix_proc.poll() is None:
@@ -639,38 +673,70 @@ class DuckSearchApp:
                 "--nodatealiases",
                 *enabled_zims,
             ]
+            stderr_tail: collections.deque[str] = collections.deque(maxlen=50)
             try:
-                self.kiwix_proc = subprocess.Popen(
+                proc = subprocess.Popen(
                     cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                 )
+                self.kiwix_proc = proc
                 self.kiwix_running_key = key
                 self._kiwix_enabled_paths = list(enabled_zims)
             except Exception as exc:
                 self.kiwix_error = f"Failed to start kiwix-serve: {exc}"
                 return
 
-            # Wait briefly for kiwix-serve catalog to become ready
-            base = f"http://127.0.0.1:{port}"
-            catalog_url = f"{base}/catalog/v2/entries"
-            ready = False
-            for _ in range(40):
-                if self.kiwix_proc.poll() is not None:
-                    err = (self.kiwix_proc.stderr.read() or b"").decode("utf-8", errors="ignore").strip()
-                    self.kiwix_error = err or "kiwix-serve exited unexpectedly."
-                    return
+            def _drain_stderr(pipe: Any, buf: collections.deque[str]) -> None:
                 try:
-                    with urllib.request.urlopen(catalog_url, timeout=1.0) as resp:
-                        xml_bytes = resp.read()
-                    self._parse_kiwix_catalog(xml_bytes, enabled_zims)
-                    ready = True
-                    break
+                    for raw_line in iter(pipe.readline, b""):
+                        line = raw_line.decode("utf-8", errors="ignore").strip()
+                        if line:
+                            buf.append(line)
                 except Exception:
-                    time.sleep(0.25)
+                    pass
+                finally:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
 
-            if not ready:
-                self.kiwix_error = "kiwix-serve started, still loading archives (try searching again in a moment)."
+            drain_thread = threading.Thread(
+                target=_drain_stderr,
+                args=(proc.stderr, stderr_tail),
+                daemon=True,
+                name="kiwix-stderr-drain",
+            )
+            drain_thread.start()
+
+        # Wait briefly for kiwix-serve catalog to become ready without holding self.lock
+        base = f"http://127.0.0.1:{port}"
+        catalog_url = f"{base}/catalog/v2/entries"
+        ready = False
+        for _ in range(40):
+            if proc.poll() is not None:
+                drain_thread.join(timeout=0.5)
+                err = "\n".join(stderr_tail).strip()
+                with self.lock:
+                    if self.kiwix_proc is proc:
+                        self.kiwix_error = err or "kiwix-serve exited unexpectedly."
+                return
+            try:
+                with urllib.request.urlopen(catalog_url, timeout=1.0) as resp:
+                    xml_bytes = resp.read()
+                with self.lock:
+                    if self.kiwix_proc is proc:
+                        self._parse_kiwix_catalog(xml_bytes, enabled_zims)
+                        self.kiwix_error = ""
+                ready = True
+                break
+            except Exception:
+                time.sleep(0.25)
+
+        if not ready:
+            with self.lock:
+                if self.kiwix_proc is proc:
+                    self.kiwix_error = "kiwix-serve started, still loading archives (try searching again in a moment)."
 
     def _parse_kiwix_catalog(self, xml_bytes: bytes, enabled_paths: list[str]) -> None:
         root = ET.fromstring(xml_bytes)
@@ -731,20 +797,26 @@ class DuckSearchApp:
     def _maybe_refresh_kiwix_catalog(self) -> None:
         """If kiwix-serve is running but catalog wasn't ready yet, retry once."""
         with self.lock:
-            if not self.kiwix_proc or self.kiwix_proc.poll() is not None:
+            proc = self.kiwix_proc
+            if not proc or proc.poll() is not None:
                 return
             if self.kiwix_books or not self._kiwix_enabled_paths:
                 return
             port = str(self.config.get("kiwix_port", 8081))
-            catalog_url = f"http://127.0.0.1:{port}/catalog/v2/entries"
-            try:
-                with urllib.request.urlopen(catalog_url, timeout=1.5) as resp:
-                    xml_bytes = resp.read()
-                self._parse_kiwix_catalog(xml_bytes, self._kiwix_enabled_paths)
+            enabled_paths = list(self._kiwix_enabled_paths)
+
+        catalog_url = f"http://127.0.0.1:{port}/catalog/v2/entries"
+        try:
+            with urllib.request.urlopen(catalog_url, timeout=1.5) as resp:
+                xml_bytes = resp.read()
+        except Exception:
+            return
+
+        with self.lock:
+            if self.kiwix_proc is proc and not self.kiwix_books:
+                self._parse_kiwix_catalog(xml_bytes, enabled_paths)
                 if self.kiwix_books:
                     self.kiwix_error = ""
-            except Exception:
-                pass
 
     def get_public_state(self) -> dict[str, Any]:
         self._maybe_refresh_kiwix_catalog()
@@ -902,10 +974,12 @@ class DuckSearchApp:
                 for s in self.config.get("sources", [])
                 if s.get("type") == "zim" and s.get("enabled")
             ]
-            if new_kiwix_dir != old_kiwix_dir or set(new_enabled) != set(old_enabled):
-                self._ensure_kiwix_running(force=True)
+            needs_kiwix_restart = new_kiwix_dir != old_kiwix_dir or set(new_enabled) != set(old_enabled)
 
-            return self.get_public_state()
+        if needs_kiwix_restart:
+            self._ensure_kiwix_running(force=True)
+
+        return self.get_public_state()
 
     def set_home_wallpaper(self, filename: str, raw_bytes: bytes) -> dict[str, Any]:
         ext = Path(filename).suffix.lower()
@@ -1001,10 +1075,19 @@ class DuckSearchApp:
             )
         return results
 
-    def _search_single_zim(self, src: dict[str, Any], query: str, priority: int) -> list[dict[str, Any]]:
+    def _search_single_zim(
+        self,
+        src: dict[str, Any],
+        query: str,
+        priority: int,
+        errors_out: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
         fname = src.get("filename", "")
         book = self.kiwix_books.get(fname)
+        source_label = (book.get("title") if book else None) or src.get("name") or friendly_zim_name(fname)
         if not book:
+            if errors_out is not None and self.kiwix_error:
+                errors_out.append(self.kiwix_error)
             return []
         port = self.config.get("kiwix_port", 8081)
         content_id = book["content_id"]
@@ -1021,13 +1104,14 @@ class DuckSearchApp:
         try:
             with urllib.request.urlopen(url, timeout=12.0) as resp:
                 body = resp.read().decode("utf-8", errors="ignore")
-        except Exception:
+        except Exception as exc:
+            if errors_out is not None:
+                errors_out.append(f"Could not search {source_label} (kiwix-serve unreachable: {exc})")
             return []
 
         parser = KiwixSearchParser()
         parser.feed(body)
         results: list[dict[str, Any]] = []
-        source_label = book.get("title") or src.get("name") or friendly_zim_name(fname)
 
         for item in parser.results:
             href = item["href"]
@@ -1108,9 +1192,10 @@ class DuckSearchApp:
                 ]
 
             matches: list[dict[str, Any]] = []
+            kiwix_errors: list[str] = []
             with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
                 futures = {
-                    pool.submit(self._search_single_zim, src, term, priority): (priority, src)
+                    pool.submit(self._search_single_zim, src, term, priority, kiwix_errors): (priority, src)
                     for priority, src in zim_sources
                 }
                 for fut in concurrent.futures.as_completed(futures):
@@ -1129,6 +1214,7 @@ class DuckSearchApp:
                 "raw": cleaned,
                 "term": term or term_raw,
                 "matches": matches,
+                "kiwix_error": kiwix_errors[0] if kiwix_errors else "",
             }
 
         return {"type": "search", "raw": cleaned}
@@ -1144,13 +1230,14 @@ class DuckSearchApp:
             sources = [dict(s) for s in self.config.get("sources", []) if s.get("enabled", True)]
 
         raw_results: list[dict[str, Any]] = []
+        kiwix_errors: list[str] = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
             futures = []
             for priority, src in enumerate(sources):
                 if src.get("type") == "html":
                     futures.append(pool.submit(self._search_local_html, query, priority))
                 elif src.get("type") == "zim":
-                    futures.append(pool.submit(self._search_single_zim, src, query, priority))
+                    futures.append(pool.submit(self._search_single_zim, src, query, priority, kiwix_errors))
             for fut in concurrent.futures.as_completed(futures):
                 try:
                     raw_results.extend(fut.result())
@@ -1182,6 +1269,7 @@ class DuckSearchApp:
             "total_raw": len(raw_results),
             "total_grouped": len(grouped_output),
             "duplicate_label": self.config.get("duplicate_label", "Show other results with same name"),
+            "kiwix_error": kiwix_errors[0] if kiwix_errors else "",
         }
 
     def get_ollama_models(self, override_url: str | None = None) -> dict[str, Any]:
@@ -1306,13 +1394,17 @@ class DuckSearchApp:
     def _search_zim_for_ai(
         self,
         query: str,
-        override_zim: str = "",
+        override_zim: str | None = None,
         queries: list[str] | None = None,
     ) -> tuple[list[dict[str, Any]], str, str]:
         """Search the single configured (or per-chat selected) Kiwix archive for AI Mode grounding."""
         self._maybe_refresh_kiwix_catalog()
         with self.lock:
-            target_zim = (override_zim or self.config.get("ollama_search_zim", "")).strip()
+            target_zim = (
+                override_zim.strip()
+                if override_zim is not None
+                else self.config.get("ollama_search_zim", "").strip()
+            )
             sources = [dict(s) for s in self.config.get("sources", []) if s.get("type") == "zim"]
 
         if not target_zim:
@@ -1332,7 +1424,8 @@ class DuckSearchApp:
         if not search_terms:
             return ([], label, "")
 
-        per_query_hits = [self._search_single_zim(src, term, 0)[:5] for term in search_terms]
+        search_errors: list[str] = []
+        per_query_hits = [self._search_single_zim(src, term, 0, search_errors)[:5] for term in search_terms]
         hits: list[dict[str, Any]] = []
         seen_urls: set[str] = set()
         # Interleave hits across queries so multiple topics are represented fairly
@@ -1352,6 +1445,8 @@ class DuckSearchApp:
                 break
 
         if not hits:
+            if search_errors:
+                return ([], label, search_errors[0])
             return ([], label, "")
 
         # Fetch plain-text excerpts from the top 3 hits in parallel
@@ -1568,22 +1663,56 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
 
         self.send_error(404, "Not found")
 
+    def _read_content_length(self) -> int | None:
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except (TypeError, ValueError):
+            self._send_json({"error": "Invalid Content-Length header."}, status=400)
+            return None
+        if length < 0:
+            self._send_json({"error": "Invalid Content-Length header."}, status=400)
+            return None
+        return length
+
+    def _is_blocked_html_referer(self) -> bool:
+        referer = self.headers.get("Referer", "")
+        if not referer:
+            # Block browser requests that explicitly stripped Referer (e.g. no-referrer from /html/)
+            return bool(self.headers.get("Sec-Fetch-Site") or self.headers.get("Sec-Fetch-Mode"))
+        try:
+            ref_path = urllib.parse.urlparse(referer).path
+        except Exception:
+            return False
+        return ref_path.startswith("/html/")
+
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path in ("/api/config", "/api/wallpaper", "/api/ai/chat") and self._is_blocked_html_referer():
+            self._send_json({"error": "Forbidden from local HTML app."}, status=403)
+            return
+
         if parsed.path == "/api/config":
-            length = int(self.headers.get("Content-Length", "0"))
+            length = self._read_content_length()
+            if length is None:
+                return
             raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
                 payload = json.loads(raw.decode("utf-8"))
             except Exception:
                 self._send_json({"error": "Invalid JSON"}, status=400)
                 return
+            if not isinstance(payload, dict):
+                self._send_json({"error": "JSON body must be an object"}, status=400)
+                return
             state = APP.update_config(payload)
             self._send_json(state)
             return
 
         if parsed.path == "/api/wallpaper":
-            length = int(self.headers.get("Content-Length", "0"))
+            length = self._read_content_length()
+            if length is None:
+                return
             if length <= 0:
                 self._send_json({"error": "No image data received."}, status=400)
                 return
@@ -1617,12 +1746,17 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             return False
 
     def _handle_ai_chat(self) -> None:
-        length = int(self.headers.get("Content-Length", "0"))
+        length = self._read_content_length()
+        if length is None:
+            return
         raw = self.rfile.read(length) if length > 0 else b"{}"
         try:
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             self._send_json({"error": "Invalid JSON"}, status=400)
+            return
+        if not isinstance(payload, dict):
+            self._send_json({"error": "JSON body must be an object"}, status=400)
             return
 
         if not APP.config.get("ollama_enabled", False):
@@ -1649,7 +1783,15 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
 
         use_thinking = bool(payload.get("thinking", True))
         use_web_search = bool(payload.get("web_search", True))
-        search_zim = (payload.get("search_zim") or "").strip() if isinstance(payload.get("search_zim"), str) else ""
+        if "search_zim" in payload and isinstance(payload["search_zim"], str):
+            override_zim: str | None = payload["search_zim"].strip()
+        else:
+            override_zim = None
+        effective_zim = (
+            override_zim
+            if override_zim is not None
+            else str(APP.config.get("ollama_search_zim", "") or "").strip()
+        )
         math_mode = APP.config.get("ollama_math_mode", "latex")
         if math_mode not in ("latex", "unicode"):
             math_mode = "latex"
@@ -1675,7 +1817,12 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         grounding_block = ""
         if use_web_search:
             last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "").strip()
-            if last_user:
+            if not effective_zim:
+                if override_zim == "":
+                    self._emit_ndjson({"type": "status", "text": "Answering directly (no Kiwix source selected)..."})
+                else:
+                    self._emit_ndjson({"type": "warning", "text": "No Kiwix archive selected for AI Web Search in Settings."})
+            elif last_user:
                 self._emit_ndjson({"type": "status", "text": "Planning search queries..."})
                 planned_queries = APP._plan_ollama_search_queries(ollama_url, model, last_user)
                 if not planned_queries:
@@ -1686,7 +1833,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                     self._emit_ndjson({"type": "status", "text": f"Searching offline Kiwix for: {shown}{suffix}"})
                     sources, label, warn_msg = APP._search_zim_for_ai(
                         last_user,
-                        override_zim=search_zim,
+                        override_zim=override_zim,
                         queries=planned_queries,
                     )
                     if warn_msg:
@@ -1790,6 +1937,9 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/wallpaper":
+            if self._is_blocked_html_referer():
+                self._send_json({"error": "Forbidden from local HTML app."}, status=403)
+                return
             state = APP.clear_home_wallpaper()
             self._send_json(state)
             return

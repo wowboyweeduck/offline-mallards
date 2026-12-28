@@ -9,7 +9,7 @@ set "URL=http://127.0.0.1:%PORT%"
 
 :check_running
 set "PID="
-for /f "tokens=*" %%P in ('powershell -NoProfile -Command "(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*server.py*' -and $_.Name -like 'python*' } | Select-Object -First 1 -ExpandProperty ProcessId)"') do set "PID=%%P"
+for /f "tokens=*" %%P in ('powershell -NoProfile -Command "(Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and ($_.CommandLine -like '*%DIR%server.py*' -or $_.CommandLine -match '(^|[\s\"])server\.py([\s\"]|$)') } | Select-Object -First 1 -ExpandProperty ProcessId)"') do set "PID=%%P"
 
 echo ==================================
 echo   Offline Mallards Launcher (Windows)
@@ -38,7 +38,7 @@ if "%CHOICE%"=="1" (
     start "Offline Mallards" /min python "%SERVER%"
     timeout /t 2 /nobreak >nul
     set "NEW_PID="
-    for /f "tokens=*" %%P in ('powershell -NoProfile -Command "(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*server.py*' -and $_.Name -like 'python*' } | Select-Object -First 1 -ExpandProperty ProcessId)"') do set "NEW_PID=%%P"
+    for /f "tokens=*" %%P in ('powershell -NoProfile -Command "(Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and ($_.CommandLine -like '*%DIR%server.py*' -or $_.CommandLine -match '(^|[\s\"])server\.py([\s\"]|$)') } | Select-Object -First 1 -ExpandProperty ProcessId)"') do set "NEW_PID=%%P"
     if defined NEW_PID (
         echo Started! Open: %URL% (PID !NEW_PID!^)
         pause
@@ -61,7 +61,6 @@ if "%CHOICE%"=="2" (
     echo.
     echo Stopping Offline Mallards (PID !PID!^)...
     taskkill /PID !PID! /T /F >nul 2>&1
-    taskkill /IM kiwix-serve.exe /F >nul 2>&1
     echo Stopped!
     pause
     exit /b 0

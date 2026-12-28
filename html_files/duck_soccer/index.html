@@ -65,6 +65,7 @@
 
     const keys = new Set();
     let score = 0;
+    let goalMsgTimer = null;
 
     const duck = { x: 180, y: 200, r: 22, speed: 4.5 };
     const ball = { x: 360, y: 200, r: 14, vx: 0, vy: 0 };
@@ -73,17 +74,30 @@
     function resetPositions(resetScore = false) {
       duck.x = 180; duck.y = 200;
       ball.x = 360; ball.y = 200; ball.vx = 0; ball.vy = 0;
-      if (resetScore) { score = 0; scoreEl.textContent = score; msgEl.textContent = 'Kick the ball into the right goal!'; }
+      if (resetScore) {
+        score = 0;
+        scoreEl.textContent = score;
+        clearTimeout(goalMsgTimer);
+        msgEl.textContent = 'Kick the ball into the right goal!';
+      }
     }
 
     window.addEventListener('keydown', e => {
-      keys.add(e.key.toLowerCase());
-      if (e.key.toLowerCase() === 'r') resetPositions(false);
+      const k = e.key.toLowerCase();
+      if (k === 'arrowup' || k === 'arrowdown' || k === 'arrowleft' || k === 'arrowright') {
+        e.preventDefault();
+      }
+      keys.add(k);
+      if (k === 'r') resetPositions(false);
     });
     window.addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+    window.addEventListener('blur', () => keys.clear());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) keys.clear();
+    });
     document.getElementById('resetBtn').addEventListener('click', () => resetPositions(true));
 
-    function update() {
+    function update(dt) {
       let dx = 0, dy = 0;
       if (keys.has('arrowleft') || keys.has('a')) dx -= 1;
       if (keys.has('arrowright') || keys.has('d')) dx += 1;
@@ -91,8 +105,8 @@
       if (keys.has('arrowdown') || keys.has('s')) dy += 1;
       if (dx && dy) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2; }
 
-      duck.x = Math.max(duck.r, Math.min(canvas.width - duck.r - 12, duck.x + dx * duck.speed));
-      duck.y = Math.max(duck.r, Math.min(canvas.height - duck.r, duck.y + dy * duck.speed));
+      duck.x = Math.max(duck.r, Math.min(canvas.width - duck.r - 12, duck.x + dx * duck.speed * dt));
+      duck.y = Math.max(duck.r, Math.min(canvas.height - duck.r, duck.y + dy * duck.speed * dt));
 
       // Collision duck -> ball
       const cx = ball.x - duck.x;
@@ -108,10 +122,11 @@
       }
 
       // Ball physics
-      ball.x += ball.vx;
-      ball.y += ball.vy;
-      ball.vx *= 0.985;
-      ball.vy *= 0.985;
+      ball.x += ball.vx * dt;
+      ball.y += ball.vy * dt;
+      const friction = Math.pow(0.985, dt);
+      ball.vx *= friction;
+      ball.vy *= friction;
 
       // Top/bottom bounce
       if (ball.y - ball.r < 0) { ball.y = ball.r; ball.vy = Math.abs(ball.vy) * 0.85; }
@@ -125,6 +140,10 @@
           score += 1;
           scoreEl.textContent = score;
           msgEl.textContent = 'QUACK!! GOAL!';
+          clearTimeout(goalMsgTimer);
+          goalMsgTimer = setTimeout(() => {
+            msgEl.textContent = 'Kick the ball into the right goal!';
+          }, 2000);
           resetPositions(false);
         } else {
           ball.x = canvas.width - 12 - ball.r;
@@ -170,12 +189,15 @@
       ctx.beginPath(); ctx.arc(ball.x, ball.y, 5, 0, Math.PI * 2); ctx.fill();
     }
 
-    function loop() {
-      update();
+    let lastTs = null;
+    function loop(ts) {
+      const dt = lastTs === null ? 1 : Math.min((ts - lastTs) / (1000 / 60), 3);
+      lastTs = ts;
+      update(dt);
       draw();
       requestAnimationFrame(loop);
     }
-    loop();
+    requestAnimationFrame(loop);
   </script>
 </body>
 </html>

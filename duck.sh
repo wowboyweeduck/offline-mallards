@@ -4,10 +4,16 @@ set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVER="$DIR/server.py"
 LOG_FILE="$DIR/server.log"
-URL="http://127.0.0.1:8080"
+PORT="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("port") or 8080)' "$DIR/config.json" 2>/dev/null || echo 8080)"
+URL="http://127.0.0.1:${PORT}"
 
 find_pid() {
-  pgrep -f "python3 $SERVER" | head -n 1
+  local pid
+  pid="$(pgrep -f "[p]ython[^ ]* .*${SERVER}" | head -n 1 || true)"
+  if [ -z "$pid" ]; then
+    pid="$(pgrep -f "[p]ython[^ ]* server\.py$" | head -n 1 || true)"
+  fi
+  [ -n "$pid" ] && echo "$pid"
 }
 
 PID="$(find_pid || true)"

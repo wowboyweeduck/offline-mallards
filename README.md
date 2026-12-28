@@ -37,7 +37,7 @@ When i was going to build it i ran into a wall sure i can code python and some h
    - **Windows:** Double-click `duck.bat` (make sure `kiwix-serve.exe` is in your `PATH`).
    - **Linux / macOS:** Run `./duck.sh` in your terminal.
    - *(Alternatively, run `python3 server.py` directly on either OS.)*
-3. **Open the app:** Go to `http://127.0.0.1:8080` in your browser and click the gear icon to set your Kiwix folder, `html_files` folder, and preferences.
+3. **Open the app:** Go to `http://127.0.0.1:8080` (or the `port` configured in `config.json`) in your browser and click the gear icon to set your Kiwix folder, `html_files` folder, and preferences.
 
 ## License
 
