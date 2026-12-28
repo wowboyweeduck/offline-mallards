@@ -4,7 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Offline Mallards</title>
+  <link rel="stylesheet" href="/static/katex/katex.min.css">
   <link rel="stylesheet" href="/static/styles.css">
+  <script defer src="/static/katex/katex.min.js"></script>
 </head>
 <body>
   <!-- Top Bar (always visible) -->
@@ -298,6 +300,20 @@
             </select>
             <p class="setting-help">Pick <strong>1 Kiwix archive</strong> that AI Mode uses to look things up offline when Web Search is enabled.</p>
           </div>
+
+          <details class="ollama-advanced-details">
+            <summary class="ollama-advanced-summary">Advanced mode</summary>
+            <div class="ollama-advanced-body">
+              <div class="setting-row">
+                <label for="ollamaMathModeSelect">Math Rendering</label>
+                <select id="ollamaMathModeSelect" class="text-input">
+                  <option value="latex">LaTeX math (fully rendered)</option>
+                  <option value="unicode">Readable Unicode math</option>
+                </select>
+                <p class="setting-help">Choose fully rendered textbook equations (offline KaTeX) or clean plain Unicode math.</p>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="setting-divider"></div>

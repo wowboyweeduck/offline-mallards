@@ -44,6 +44,7 @@
   const ollamaStatusBadge = $("ollamaStatusBadge");
   const ollamaDefaultModelSelect = $("ollamaDefaultModelSelect");
   const ollamaSearchZimSelect = $("ollamaSearchZimSelect");
+  const ollamaMathModeSelect = $("ollamaMathModeSelect");
   let aiModeActive = false;
   let aiThinkingEnabled = true;
   let aiWebSearchEnabled = true;
@@ -577,15 +578,68 @@
     return s;
   }
 
+  function getAiMathMode() {
+    const mode = appState?.config?.ollama_math_mode;
+    return mode === "unicode" ? "unicode" : "latex";
+  }
+
+  function renderLatexSafe(expr, displayMode) {
+    const cleanExpr = String(expr || "").trim();
+    if (!cleanExpr) return "";
+    if (!window.katex || typeof window.katex.renderToString !== "function") {
+      return escapeHtml(cleanExpr);
+    }
+    try {
+      const rendered = window.katex.renderToString(cleanExpr, {
+        displayMode: Boolean(displayMode),
+        throwOnError: false,
+        strict: false,
+      });
+      return displayMode ? `<div class="ai-math-block">${rendered}</div>` : rendered;
+    } catch (_err) {
+      return escapeHtml(cleanExpr);
+    }
+  }
+
   function renderAiMarkdown(rawText, sources = []) {
     if (!rawText) return "";
     const codeBlocks = [];
+    const mathBlocks = [];
+    const inlineMaths = [];
+    const useLatex = getAiMathMode() === "latex" && window.katex && typeof window.katex.renderToString === "function";
+
     let text = String(rawText).replace(/\r\n/g, "\n");
     text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
       const token = `@@CODEBLOCK_${codeBlocks.length}@@`;
       codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
       return token;
     });
+
+    if (useLatex) {
+      // Display math: \[ ... \] and $$ ... $$
+      text = text.replace(/\\\[([\s\S]*?)\\\]/g, (_m, expr) => {
+        const token = `\n@@MATHBLOCK_${mathBlocks.length}@@\n`;
+        mathBlocks.push(renderLatexSafe(expr, true));
+        return token;
+      });
+      text = text.replace(/\$\$([\s\S]*?)\$\$/g, (_m, expr) => {
+        const token = `\n@@MATHBLOCK_${mathBlocks.length}@@\n`;
+        mathBlocks.push(renderLatexSafe(expr, true));
+        return token;
+      });
+      // Inline math: \( ... \)
+      text = text.replace(/\\\(([\s\S]*?)\\\)/g, (_m, expr) => {
+        const token = `@@MATHINLINE_${inlineMaths.length}@@`;
+        inlineMaths.push(renderLatexSafe(expr, false));
+        return token;
+      });
+      // Safe single-line inline math: $ ... $ (avoids matching plain currency like "$5 and $10")
+      text = text.replace(/(^|[^\\$])\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?!\d)/g, (_m, prefix, expr) => {
+        const token = `${prefix}@@MATHINLINE_${inlineMaths.length}@@`;
+        inlineMaths.push(renderLatexSafe(expr, false));
+        return token;
+      });
+    }
 
     const lines = text.split("\n");
     const out = [];
@@ -603,7 +657,7 @@
         closeLists();
         continue;
       }
-      if (/^@@CODEBLOCK_\d+@@$/.test(trimmed)) {
+      if (/^@@CODEBLOCK_\d+@@$/.test(trimmed) || /^@@MATHBLOCK_\d+@@$/.test(trimmed)) {
         closeLists();
         out.push(trimmed);
         continue;
@@ -637,6 +691,12 @@
     let htmlStr = out.join("\n");
     codeBlocks.forEach((block, i) => {
       htmlStr = htmlStr.replace(`@@CODEBLOCK_${i}@@`, block);
+    });
+    mathBlocks.forEach((block, i) => {
+      htmlStr = htmlStr.replace(`@@MATHBLOCK_${i}@@`, block);
+    });
+    inlineMaths.forEach((expr, i) => {
+      htmlStr = htmlStr.replace(`@@MATHINLINE_${i}@@`, expr);
     });
     return htmlStr;
   }
@@ -1118,6 +1178,9 @@
       "Refresh to load models"
     );
     populateZimSearchSelect(appState.config.ollama_search_zim || "");
+    if (ollamaMathModeSelect) {
+      ollamaMathModeSelect.value = getAiMathMode();
+    }
     loadOllamaModels(ollamaUrlInput.value.trim(), true);
 
     if (appState.kiwix.error) {
@@ -1151,6 +1214,7 @@
         ollama_url: ollamaUrlInput.value.trim(),
         ollama_model: ollamaDefaultModelSelect.value.trim(),
         ollama_search_zim: ollamaSearchZimSelect.value.trim(),
+        ollama_math_mode: ollamaMathModeSelect ? ollamaMathModeSelect.value : "latex",
         sources: draftSources.map((s) => ({
           id: s.id,
           type: s.type,

@@ -1738,6 +1738,41 @@ html[data-theme="dark"] .ai-stop-btn {
   opacity: 0.55;
 }
 
+.ollama-advanced-details {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  padding: 2px 12px;
+}
+
+.ollama-advanced-summary {
+  cursor: pointer;
+  padding: 8px 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text);
+  user-select: none;
+}
+
+.ollama-advanced-body {
+  padding: 4px 0 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-math-block {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 6px 2px;
+  margin: 10px 0;
+}
+
+.ai-math-block .katex-display {
+  margin: 0.25em 0;
+}
+
 .ollama-url-header {
   display: flex;
   align-items: center;

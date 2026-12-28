@@ -11,6 +11,7 @@ import concurrent.futures
 import html
 import json
 import mimetypes
+mimetypes.add_type("font/woff2", ".woff2")
 import os
 import re
 import shutil
@@ -274,6 +275,7 @@ class DuckSearchApp:
             "ollama_url": DEFAULT_OLLAMA_URL,
             "ollama_model": "",
             "ollama_search_zim": "",
+            "ollama_math_mode": "latex",
             "port": 8080,
             "kiwix_port": 8081,
             "sources": [
@@ -789,6 +791,9 @@ class DuckSearchApp:
                     "ollama_url": self.config.get("ollama_url", DEFAULT_OLLAMA_URL),
                     "ollama_model": self.config.get("ollama_model", ""),
                     "ollama_search_zim": self.config.get("ollama_search_zim", ""),
+                    "ollama_math_mode": self.config.get("ollama_math_mode", "latex")
+                    if self.config.get("ollama_math_mode") in ("latex", "unicode")
+                    else "latex",
                     "port": self.config.get("port", 8080),
                     "kiwix_port": self.config.get("kiwix_port", 8081),
                 },
@@ -847,6 +852,9 @@ class DuckSearchApp:
                     if key == "ollama_url":
                         val = (val or DEFAULT_OLLAMA_URL).rstrip("/")
                     self.config[key] = val
+
+            if "ollama_math_mode" in payload and payload["ollama_math_mode"] in ("latex", "unicode"):
+                self.config["ollama_math_mode"] = payload["ollama_math_mode"]
 
             if "home_bg_color" in payload and isinstance(payload["home_bg_color"], str):
                 color_val = payload["home_bg_color"].strip()
@@ -1220,7 +1228,87 @@ class DuckSearchApp:
             pass
         return extractor.get_text()
 
-    def _search_zim_for_ai(self, query: str, override_zim: str = "") -> tuple[list[dict[str, Any]], str, str]:
+    def _plan_ollama_search_queries(self, ollama_url: str, model: str, user_query: str) -> list[str]:
+        """Ask Ollama for up to 5 clean, typo-fixed Kiwix search queries, or [] for NONE."""
+        planner_prompt = (
+            "You generate short Wikipedia/encyclopedia search queries for an offline search engine.\n"
+            "Given the user's message:\n"
+            "- Fix any spelling typos (for example, \"intergration by parts\" -> \"integration by parts\").\n"
+            "- Output 1 to 5 short, focused search queries, one per line.\n"
+            "- Do NOT number them or add bullets, quotes, or explanations.\n"
+            "- If no encyclopedia lookup is needed (for example greetings like \"hi\", \"thanks\", or casual chitchat), output only: NONE"
+        )
+        base_body: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": planner_prompt},
+                {"role": "user", "content": user_query},
+            ],
+            "stream": False,
+            "options": {"temperature": 0, "num_predict": 80},
+        }
+
+        def _call(include_think: bool) -> dict[str, Any]:
+            body = dict(base_body)
+            if include_think:
+                body["think"] = False
+            req = urllib.request.Request(
+                f"{ollama_url}/api/chat",
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30.0) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="ignore"))
+
+        try:
+            try:
+                data = _call(include_think=True)
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="ignore")
+                if exc.code == 400 and "think" in err_body.lower():
+                    data = _call(include_think=False)
+                else:
+                    return [user_query]
+        except Exception:
+            return [user_query]
+
+        raw = ((data.get("message") or {}).get("content") or "").strip()
+        # Strip any accidental <think>...</think> blocks
+        raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL | re.IGNORECASE).strip()
+        if not raw:
+            return [user_query]
+        if raw.upper().strip(" .!`\"'") == "NONE":
+            return []
+
+        queries: list[str] = []
+        seen: set[str] = set()
+        for line in raw.splitlines():
+            cleaned = line.strip()
+            cleaned = re.sub(r"^(?:[-*•]+|\d+[.)])\s*", "", cleaned).strip()
+            cleaned = cleaned.strip("\"'`").strip()
+            if not cleaned or len(cleaned) > 80:
+                continue
+            low = cleaned.lower()
+            if low == "none":
+                continue
+            if low.startswith(("here are", "sure", "okay", "search queries")):
+                continue
+            if low in seen:
+                continue
+            seen.add(low)
+            queries.append(cleaned)
+            if len(queries) >= 5:
+                break
+
+        return queries if queries else [user_query]
+
+    def _search_zim_for_ai(
+        self,
+        query: str,
+        override_zim: str = "",
+        queries: list[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], str, str]:
         """Search the single configured (or per-chat selected) Kiwix archive for AI Mode grounding."""
         self._maybe_refresh_kiwix_catalog()
         with self.lock:
@@ -1240,7 +1328,29 @@ class DuckSearchApp:
             return ([], "", f"{src.get('name') or fname} is not loaded in Kiwix right now. Enable it in Settings.")
 
         label = book.get("title") or src.get("name") or friendly_zim_name(fname)
-        hits = self._search_single_zim(src, query, 0)[:5]
+        search_terms = [q.strip() for q in (queries if queries is not None else [query]) if q and q.strip()][:5]
+        if not search_terms:
+            return ([], label, "")
+
+        per_query_hits = [self._search_single_zim(src, term, 0)[:5] for term in search_terms]
+        hits: list[dict[str, Any]] = []
+        seen_urls: set[str] = set()
+        # Interleave hits across queries so multiple topics are represented fairly
+        for rank in range(5):
+            for group in per_query_hits:
+                if rank >= len(group):
+                    continue
+                h = group[rank]
+                u = h.get("url", "")
+                if not u or u in seen_urls:
+                    continue
+                seen_urls.add(u)
+                hits.append(h)
+                if len(hits) >= 5:
+                    break
+            if len(hits) >= 5:
+                break
+
         if not hits:
             return ([], label, "")
 
@@ -1540,7 +1650,21 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         use_thinking = bool(payload.get("thinking", True))
         use_web_search = bool(payload.get("web_search", True))
         search_zim = (payload.get("search_zim") or "").strip() if isinstance(payload.get("search_zim"), str) else ""
+        math_mode = APP.config.get("ollama_math_mode", "latex")
+        if math_mode not in ("latex", "unicode"):
+            math_mode = "latex"
         ollama_url = (APP.config.get("ollama_url") or DEFAULT_OLLAMA_URL).strip().rstrip("/")
+
+        if math_mode == "unicode":
+            math_instruction = (
+                "When writing math, use clean, readable Unicode characters (for example: ∫, ∑, √, π, →, ≤, ≥, ×, ÷, x², eˣ). "
+                "Do NOT use raw LaTeX syntax such as \\int, \\frac, \\[, \\], \\(, \\), or $$."
+            )
+        else:
+            math_instruction = (
+                "When writing math, format equations using standard LaTeX delimiters: "
+                "\\(...\\) for inline math and \\[...\\] for display equations."
+            )
 
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
@@ -1548,38 +1672,53 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
 
+        grounding_block = ""
         if use_web_search:
             last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "").strip()
             if last_user:
-                self._emit_ndjson({"type": "status", "text": "Searching offline Kiwix archive..."})
-                sources, label, warn_msg = APP._search_zim_for_ai(last_user, override_zim=search_zim)
-                if warn_msg:
-                    self._emit_ndjson({"type": "warning", "text": warn_msg})
-                elif sources:
-                    public_sources = [
-                        {
-                            "index": s["index"],
-                            "title": s["title"],
-                            "url": s["url"],
-                            "snippet": s["snippet"],
-                            "source_name": s["source_name"],
-                            "display_path": s["display_path"],
-                        }
-                        for s in sources
-                    ]
-                    self._emit_ndjson({"type": "sources", "sources": public_sources, "archive_name": label})
-                    context_blocks = []
-                    for s in sources:
-                        context_blocks.append(f"[{s['index']}] {s['title']} ({s['source_name']})\n{s['excerpt']}")
-                    system_prompt = (
-                        f"You are Offline Mallards AI, a helpful offline assistant. "
-                        f"Use the following search results from the local Kiwix archive \"{label}\" to ground your answer. "
-                        f"Cite relevant sources inline using [1], [2], etc. If the sources do not fully answer the question, say so clearly and supplement carefully.\n\n"
-                        + "\n\n---\n\n".join(context_blocks)
-                    )
-                    messages = [{"role": "system", "content": system_prompt}, *messages]
+                self._emit_ndjson({"type": "status", "text": "Planning search queries..."})
+                planned_queries = APP._plan_ollama_search_queries(ollama_url, model, last_user)
+                if not planned_queries:
+                    self._emit_ndjson({"type": "status", "text": "Answering directly (no lookup needed)..."})
                 else:
-                    self._emit_ndjson({"type": "status", "text": f"No matching pages in {label}; answering directly..."})
+                    shown = ", ".join(planned_queries[:3])
+                    suffix = "..." if len(planned_queries) > 3 else ""
+                    self._emit_ndjson({"type": "status", "text": f"Searching offline Kiwix for: {shown}{suffix}"})
+                    sources, label, warn_msg = APP._search_zim_for_ai(
+                        last_user,
+                        override_zim=search_zim,
+                        queries=planned_queries,
+                    )
+                    if warn_msg:
+                        self._emit_ndjson({"type": "warning", "text": warn_msg})
+                    elif sources:
+                        public_sources = [
+                            {
+                                "index": s["index"],
+                                "title": s["title"],
+                                "url": s["url"],
+                                "snippet": s["snippet"],
+                                "source_name": s["source_name"],
+                                "display_path": s["display_path"],
+                            }
+                            for s in sources
+                        ]
+                        self._emit_ndjson({"type": "sources", "sources": public_sources, "archive_name": label})
+                        context_blocks = []
+                        for s in sources:
+                            context_blocks.append(f"[{s['index']}] {s['title']} ({s['source_name']})\n{s['excerpt']}")
+                        grounding_block = (
+                            f"Use the following search results from the local Kiwix archive \"{label}\" to ground your answer. "
+                            f"Cite relevant sources inline using [1], [2], etc. If the sources do not fully answer the question, say so clearly and supplement carefully.\n\n"
+                            + "\n\n---\n\n".join(context_blocks)
+                        )
+                    else:
+                        self._emit_ndjson({"type": "status", "text": f"No matching pages in {label}; answering directly..."})
+
+        system_parts = ["You are Offline Mallards AI, a helpful offline assistant.", math_instruction]
+        if grounding_block:
+            system_parts.append(grounding_block)
+        messages = [{"role": "system", "content": "\n\n".join(system_parts)}, *messages]
 
         self._emit_ndjson({"type": "status", "text": "Thinking..." if use_thinking else "Generating..."})
 
@@ -1661,7 +1800,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
 def main() -> None:
     port = int(APP.config.get("port", 8080))
     server = ThreadingHTTPServer(("127.0.0.1", port), DuckRequestHandler)
-    print(f"🦆 Offline Mallards running at http://127.0.0.1:{port}")
+    print(f"Offline Mallards running at http://127.0.0.1:{port}")
     if APP.kiwix_error:
         print(f"[kiwix] {APP.kiwix_error}")
 
