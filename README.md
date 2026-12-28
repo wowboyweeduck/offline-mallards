@@ -36,16 +36,7 @@ Make sure **Python 3.10+** and **`kiwix-serve.exe`** (from `kiwix-tools` for Win
 
 Then open `http://127.0.0.1:8080` in your browser and click the ⚙️ gear icon to set your Kiwix folder, `html_files` folder, theme, and source hierarchy.
 
-## Git & GitHub
-Big files (`*.zim`, `vids/`, `wallpapers/`, and your personal `config.json`) are already excluded in `.gitignore`.
-To push to a new GitHub repo:
-```bash
-git add .
-git commit -m "Initial commit: Offline Mallards"
-git remote add origin https://github.com/<your-username>/offline-mallards.git
-git branch -M main
-git push -u origin main
-```
+
 
 ## License
 This project is licensed under the [GNU General Public License v3.0](LICENSE).
