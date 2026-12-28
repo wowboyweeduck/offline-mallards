@@ -2,7 +2,7 @@
 
 An offline, Google-style search engine and media hub that indexes local HTML folders and Kiwix `.zim` archives in one place, complete with local video playback (**DuckTube**), URL-style shortcuts, and optional **Ollama AI Mode**.
 
-### Still in development!
+## Still in development!
 
 This app is still in active development! I have checked for bugs and fixed most of them but if there's any bugs please notify me by putting the bug in issues!
 
@@ -10,7 +10,7 @@ This app is still in active development! I have checked for bugs and fixed most 
 
 I once used kiwix and thought it was a very good offline search engine but the only problem was that it only accepted a specific file type so i thought "why not make an offline google" so i added features that most search engines have like imagine (website). com i thought why not make it that you can use .com domains in my project and also added a local ai mode and more
 
-## How i built this
+### How i built this
 
 When i was going to build it i ran into a wall sure i can code python and some html css and javascript so i left the project for a while. But then i realized how good this idea could have been for most people with limited internet. I pitched my ideas and features to gemini and it made the project. After i co created Offline mallards with ai decided to make it open source knowing that most people would want to add more stuff or remake it or do whatever they want to it. To clarify i make the ideas and more i just leave the coding to gemini
 
