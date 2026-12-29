@@ -192,6 +192,16 @@
     dtVideoPlayer.addEventListener("loadedmetadata", onLoaded);
   }
 
+  function renderQualityButtons(video) {
+    dtQualityBtns.innerHTML = video.available_resolutions
+      .map((r) => `<button type="button" class="dt-quality-btn${r === currentQuality ? " active" : ""}" data-res="${escapeHtml(r)}">${escapeHtml(r)}</button>`)
+      .join("");
+
+    dtQualityBtns.querySelectorAll(".dt-quality-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchQuality(btn.dataset.res, true));
+    });
+  }
+
   function openVideo(video, preferredRes = "") {
     currentVideo = video;
     dtWatchView.classList.remove("hidden");
@@ -202,14 +212,7 @@
       (activeResFilter !== "all" && video.qualities[activeResFilter] && activeResFilter) ||
       video.default_resolution;
 
-    dtQualityBtns.innerHTML = video.available_resolutions
-      .map((r) => `<button type="button" class="dt-quality-btn" data-res="${escapeHtml(r)}">${escapeHtml(r)}</button>`)
-      .join("");
-
-    dtQualityBtns.querySelectorAll(".dt-quality-btn").forEach((btn) => {
-      btn.addEventListener("click", () => switchQuality(btn.dataset.res, true));
-    });
-
+    renderQualityButtons(video);
     switchQuality(chosen, false);
     renderUpNext();
     history.replaceState({}, "", `/ducktube?v=${encodeURIComponent(video.id)}`);
@@ -246,6 +249,10 @@
       const stillExists = dtData.videos.find((v) => v.id === currentVideo.id);
       if (stillExists) {
         currentVideo = stillExists;
+        renderQualityButtons(stillExists);
+        if (!stillExists.qualities[currentQuality] && stillExists.default_resolution) {
+          switchQuality(stillExists.default_resolution, true);
+        }
         renderUpNext();
       } else {
         closeWatch();

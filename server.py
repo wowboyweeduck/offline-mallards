@@ -171,6 +171,7 @@ class KiwixSearchParser(HTMLParser):
         super().__init__()
         self.results: list[dict[str, str]] = []
         self._in_results = False
+        self._results_depth = 0
         self._in_li = False
         self._in_link = False
         self._in_snippet = False
@@ -181,8 +182,13 @@ class KiwixSearchParser(HTMLParser):
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         cls = attr_map.get("class", "")
 
-        if tag == "div" and "results" in cls.split():
-            self._in_results = True
+        if tag == "div":
+            if not self._in_results and "results" in cls.split():
+                self._in_results = True
+                self._results_depth = 1
+            elif self._in_results:
+                self._results_depth += 1
+
         if tag == "li" and self._in_results:
             self._in_li = True
             self._current = {"title": "", "href": "", "snippet": ""}
@@ -217,6 +223,12 @@ class KiwixSearchParser(HTMLParser):
                 self.results.append(self._current)
             self._in_li = False
             self._current = {}
+
+        if self._in_results and tag == "div":
+            self._results_depth -= 1
+            if self._results_depth <= 0:
+                self._in_results = False
+                self._results_depth = 0
 
     def handle_data(self, data: str) -> None:
         if self._in_link:
@@ -405,6 +417,7 @@ class DuckSearchApp:
             dir_entries = {}
 
         cover_paths: set[Path] = set()
+        used_ids: set[str] = set()
         for folder, files in dir_entries.items():
             doc_stems = {
                 (normalize_title(f.stem) or f.stem.lower())
@@ -450,7 +463,13 @@ class DuckSearchApp:
                 else:
                     cover_url = ""
 
-                item_id = re.sub(r"[^a-z0-9]+", "-", rel.lower()).strip("-") or urllib.parse.quote(rel)
+                base_id = re.sub(r"[^a-z0-9]+", "-", rel.lower()).strip("-") or urllib.parse.quote(rel)
+                item_id = base_id
+                suffix_num = 2
+                while item_id in used_ids:
+                    item_id = f"{base_id}-{suffix_num}"
+                    suffix_num += 1
+                used_ids.add(item_id)
                 items.append(
                     {
                         "id": item_id,
@@ -551,9 +570,19 @@ class DuckSearchApp:
                     res_count += 1
                     total_bytes += size
 
-                    vid_key = normalize_title(child.stem) or child.stem.lower()
+                    base_key = normalize_title(child.stem) or child.stem.lower()
                     vid_url = f"/media/{res}/" + urllib.parse.quote(child.name)
-                    thumb_url = res_thumbs.get(vid_key) or root_thumbs.get(vid_key) or ""
+                    thumb_url = res_thumbs.get(base_key) or root_thumbs.get(base_key) or ""
+
+                    vid_key = base_key
+                    if vid_key in grouped and res in grouped[vid_key]["qualities"]:
+                        ext_tag = child.suffix.lstrip(".").lower()
+                        candidate = f"{base_key}-{ext_tag}" if ext_tag else f"{base_key}-2"
+                        n = 2
+                        while candidate in grouped and res in grouped[candidate]["qualities"]:
+                            candidate = f"{base_key}-{n}"
+                            n += 1
+                        vid_key = candidate
 
                     if vid_key not in grouped:
                         grouped[vid_key] = {
@@ -727,7 +756,7 @@ class DuckSearchApp:
         desc = re.sub(r"\s+", " ", parser.description).strip()
         return {"title": title, "description": desc}
 
-    def sync_sources(self) -> None:
+    def sync_sources(self, save: bool = True) -> None:
         """Keep config['sources'] synchronized with discovered .zim files and local HTML."""
         with self.lock:
             zims = self.discover_zim_files()
@@ -830,22 +859,23 @@ class DuckSearchApp:
 
             changed = new_sources != existing_sources or not CONFIG_PATH.exists()
             self.config["sources"] = new_sources
-            if changed:
+            if save and changed:
                 self._save_config()
 
     def _stop_kiwix(self) -> None:
-        if self.kiwix_proc and self.kiwix_proc.poll() is None:
-            try:
-                self.kiwix_proc.terminate()
-                self.kiwix_proc.wait(timeout=3)
-            except Exception:
+        with self.lock:
+            if self.kiwix_proc and self.kiwix_proc.poll() is None:
                 try:
-                    self.kiwix_proc.kill()
+                    self.kiwix_proc.terminate()
+                    self.kiwix_proc.wait(timeout=3)
                 except Exception:
-                    pass
-        self.kiwix_proc = None
-        self.kiwix_books = {}
-        self.kiwix_running_key = ()
+                    try:
+                        self.kiwix_proc.kill()
+                    except Exception:
+                        pass
+            self.kiwix_proc = None
+            self.kiwix_books = {}
+            self.kiwix_running_key = ()
 
     def _ensure_kiwix_running(self, force: bool = False) -> None:
         with self.lock:
@@ -1122,6 +1152,12 @@ class DuckSearchApp:
                 if s.get("type") == "zim" and s.get("enabled")
             ]
 
+            dir_defaults = {
+                "kiwix_dir": DEFAULT_KIWIX_DIR,
+                "html_dir": DEFAULT_HTML_DIR,
+                "vids_dir": DEFAULT_VIDS_DIR,
+                "reads_dir": DEFAULT_READS_DIR,
+            }
             for key in ("kiwix_dir", "html_dir", "vids_dir", "reads_dir", "theme", "duplicate_label"):
                 if key in payload and isinstance(payload[key], str):
                     val = payload[key].strip()
@@ -1129,6 +1165,8 @@ class DuckSearchApp:
                         continue
                     if key == "duplicate_label" and not val:
                         val = "Show other results with same name"
+                    if key in dir_defaults and not val:
+                        val = dir_defaults[key]
                     self.config[key] = val
 
             if "vids_dir" in payload:
@@ -1184,6 +1222,8 @@ class DuckSearchApp:
                     val = payload[key].strip()
                     if key == "ollama_url":
                         val = (val or DEFAULT_OLLAMA_URL).rstrip("/")
+                        if not val.startswith(("http://", "https://")):
+                            raise ValueError("Ollama URL must start with http:// or https://")
                     self.config[key] = val
 
             if "ollama_math_mode" in payload and payload["ollama_math_mode"] in ("latex", "unicode"):
@@ -1245,7 +1285,8 @@ class DuckSearchApp:
                         )
                 self.config["sources"] = cleaned
 
-            self.sync_sources()
+            self.sync_sources(save=False)
+            self._save_config()
 
             new_kiwix_dir = self.config.get("kiwix_dir")
             new_enabled = [
@@ -1325,6 +1366,8 @@ class DuckSearchApp:
 
     def _search_local_html(self, query: str, priority: int) -> list[dict[str, Any]]:
         q_norm = normalize_title(query)
+        if not q_norm:
+            return []
         q_words = q_norm.split()
         results: list[dict[str, Any]] = []
 
@@ -2104,7 +2147,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             ref_path = urllib.parse.urlparse(referer).path
         except Exception:
             return False
-        return ref_path.startswith("/html/")
+        return ref_path.startswith("/html/") or ref_path.startswith("/reads/")
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -2220,6 +2263,9 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         if math_mode not in ("latex", "unicode"):
             math_mode = "latex"
         ollama_url = (APP.config.get("ollama_url") or DEFAULT_OLLAMA_URL).strip().rstrip("/")
+        if not ollama_url.startswith(("http://", "https://")):
+            self._send_json({"error": "Ollama URL must start with http:// or https://"}, status=400)
+            return
 
         if math_mode == "unicode":
             math_instruction = (
@@ -2379,7 +2425,6 @@ def main() -> None:
         print(f"[kiwix] {APP.kiwix_error}")
 
     def handle_sig(signum: int, frame: Any) -> None:
-        APP._stop_kiwix()
         sys.exit(0)
 
     signal.signal(signal.SIGINT, handle_sig)

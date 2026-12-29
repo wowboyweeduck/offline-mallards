@@ -347,7 +347,8 @@
     if (pushUrl) history.pushState({}, "", `/?q=${encodeURIComponent(q)}`);
 
     const cleanedLower = q.replace(/^https?:\/\//i, "").replace(/^www\./i, "").split("/")[0].toLowerCase();
-    if (cleanedLower.endsWith(".wiki")) {
+    const isWikiShortcut = cleanedLower.endsWith("." + getShortcutExts().wiki);
+    if (isWikiShortcut) {
       showView("wikiPicker");
       wikiPickerTitle.textContent = "Finding matching wikis...";
       wikiPickerSub.textContent = `Checking your enabled Kiwix archives for "${q}"`;
@@ -360,7 +361,7 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       data = await res.json();
     } catch (err) {
-      if (cleanedLower.endsWith(".wiki")) {
+      if (isWikiShortcut) {
         wikiPickerTitle.textContent = `Could not resolve "${q}"`;
         wikiPickerSub.textContent = "Server request failed.";
         wikiPickerList.innerHTML = `<div class="empty-state"><p>Could not reach the server (${escapeHtml(err.message || err)}). Please try again.</p></div>`;
@@ -408,12 +409,13 @@
     }
 
     if (data.type === "html_not_found") {
+      const hExt = getShortcutExts().html;
       showView("results");
       resultsMeta.textContent = `Shortcut: ${data.raw}`;
       resultsList.innerHTML = `
         <div class="empty-state">
           <p>No local HTML folder matched <strong>${escapeHtml(data.raw)}</strong>.</p>
-          <p style="margin-top:8px;font-size:0.86rem;">Put a folder inside <code>html_files/</code> (for example <code>duck_soccer/</code> for <code>duck_soccer.com</code>).</p>
+          <p style="margin-top:8px;font-size:0.86rem;">Put a folder inside <code>html_files/</code> (for example <code>duck_soccer/</code> for <code>duck_soccer.${escapeHtml(hExt)}</code>).</p>
           <button type="button" id="fallbackSearchBtn" class="secondary-btn" style="margin-top:14px;">Search for "${escapeHtml(data.term)}" instead</button>
         </div>`;
       $("fallbackSearchBtn").addEventListener("click", () => runRegularSearch(data.term, true));
@@ -666,8 +668,6 @@
 
   function renderInlineMarkdown(escaped, sources) {
     let s = escaped;
-    // Inline code
-    s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>");
     // Bold + italic
     s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
@@ -720,6 +720,7 @@
   function renderAiMarkdown(rawText, sources = []) {
     if (!rawText) return "";
     const codeBlocks = [];
+    const inlineCodes = [];
     const mathBlocks = [];
     const inlineMaths = [];
     const useLatex = getAiMathMode() === "latex" && window.katex && typeof window.katex.renderToString === "function";
@@ -728,6 +729,11 @@
     text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
       const token = `@@CODEBLOCK_${codeBlocks.length}@@`;
       codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
+      return token;
+    });
+    text = text.replace(/`([^`\n]+)`/g, (_m, code) => {
+      const token = `@@INLINECODE_${inlineCodes.length}@@`;
+      inlineCodes.push(`<code>${escapeHtml(code)}</code>`);
       return token;
     });
 
@@ -813,6 +819,9 @@
     });
     inlineMaths.forEach((expr, i) => {
       htmlStr = htmlStr.replace(`@@MATHINLINE_${i}@@`, () => expr);
+    });
+    inlineCodes.forEach((codeHtml, i) => {
+      htmlStr = htmlStr.replace(`@@INLINECODE_${i}@@`, () => codeHtml);
     });
     return htmlStr;
   }
@@ -1503,6 +1512,7 @@
       aiCurrentModel = appState.config.ollama_model || aiCurrentModel;
       aiCurrentZim = appState.config.ollama_search_zim || "";
       syncAiAvailability();
+      syncSearchPlaceholders();
       const st = appState.stats;
       statusLine.textContent = `${st.html_app_count} HTML app${st.html_app_count === 1 ? "" : "s"} · ${st.enabled_zim_count}/${st.zim_count} Kiwix archives enabled (${st.zim_total_size})`;
       settingsModal.classList.add("hidden");
@@ -1791,9 +1801,7 @@
     const href = link.getAttribute("href");
     if (!href || href === "#") return;
     e.preventDefault();
-    const titleEl = link.querySelector(".result-title, .browse-card-title, .ai-source-title");
-    const label = (link.dataset.title || (titleEl ? titleEl.textContent : link.textContent)).trim();
-    openInViewer(href, `${label} — ${href}`);
+    openInViewer(href, href);
   });
 
   $("viewerHomeBtn").addEventListener("click", () => closeViewer(true));
@@ -1803,7 +1811,7 @@
     e.preventDefault();
     const next = viewerUrlInput.value.trim();
     if (!next) return;
-    if (next.startsWith("http://") || next.startsWith("https://") || next.startsWith("/html/")) {
+    if (next.startsWith("http://") || next.startsWith("https://") || next.startsWith("/")) {
       openInViewer(next, next);
     } else {
       closeViewer(false);
@@ -1819,9 +1827,7 @@
     } else if (params.get("view") === "browse") {
       openBrowse(false);
     } else if (params.get("view") === "ai" && appState?.config?.ollama_enabled) {
-      setAiModeActive(true);
-      showView("ai");
-      ensureAiEmptyState();
+      openAiModeWithPrompt("", false);
     } else {
       showView("home");
     }

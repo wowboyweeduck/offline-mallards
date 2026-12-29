@@ -110,16 +110,21 @@
 
   function renderMarkdown(raw) {
     const codeBlocks = [];
+    const inlineCodes = [];
     let text = String(raw || "").replace(/\r\n/g, "\n");
     text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
       const token = `@@LR_CODE_${codeBlocks.length}@@`;
       codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
       return token;
     });
+    text = text.replace(/`([^`\n]+)`/g, (_m, code) => {
+      const token = `@@LR_ICODE_${inlineCodes.length}@@`;
+      inlineCodes.push(`<code>${escapeHtml(code)}</code>`);
+      return token;
+    });
 
     const inline = (line) => {
       let s = escapeHtml(line);
-      s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>");
       s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
       s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
       s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
@@ -187,6 +192,9 @@
     let html = out.join("\n");
     codeBlocks.forEach((block, i) => {
       html = html.replace(`@@LR_CODE_${i}@@`, () => block);
+    });
+    inlineCodes.forEach((codeHtml, i) => {
+      html = html.replace(`@@LR_ICODE_${i}@@`, () => codeHtml);
     });
     return html;
   }
