@@ -33,6 +33,7 @@
   let activeResFilter = "all";
   let currentVideo = null;
   let currentQuality = "";
+  let videosReqId = 0;
   let activeLoadedMetadataHandler = null;
   let pendingSeekTime = null;
   let pendingWasPaused = null;
@@ -310,11 +311,15 @@
   }
 
   async function loadVideos(query = "") {
+    const reqId = ++videosReqId;
     try {
       const res = await fetch(`/api/ducktube?q=${encodeURIComponent(query)}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      dtData = await res.json();
+      const data = await res.json();
+      if (reqId !== videosReqId) return;
+      dtData = data;
     } catch (err) {
+      if (reqId !== videosReqId) return;
       dtStorageHeadline.textContent = "Could not load videos";
       dtStorageSub.textContent = ` · ${err.message || err}`;
       dtVideoGrid.innerHTML = "";
@@ -402,8 +407,12 @@
   async function init() {
     try {
       const cfgRes = await fetch("/api/config");
-      const cfg = await cfgRes.json();
-      applyTheme(cfg.config.theme);
+      if (cfgRes.ok) {
+        const cfg = await cfgRes.json();
+        applyTheme(cfg?.config?.theme || "light");
+      } else {
+        applyTheme("light");
+      }
     } catch {
       applyTheme("light");
     }

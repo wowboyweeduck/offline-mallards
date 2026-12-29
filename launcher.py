@@ -189,8 +189,18 @@ def _run_without_tray(httpd: om_server.ThreadingHTTPServer, url: str, port: int)
 
 
 def main() -> None:
-    preferred_port = int(om_server.APP.config.get("port", 8080))
-    kiwix_port = int(om_server.APP.config.get("kiwix_port", 8081))
+    try:
+        preferred_port = int(om_server.APP.config.get("port", 8080))
+        if not (1 <= preferred_port <= 65535):
+            preferred_port = 8080
+    except (TypeError, ValueError):
+        preferred_port = 8080
+    try:
+        kiwix_port = int(om_server.APP.config.get("kiwix_port", 8081))
+        if not (1 <= kiwix_port <= 65535):
+            kiwix_port = 8081
+    except (TypeError, ValueError):
+        kiwix_port = 8081
 
     existing_port = _find_existing_instance_port(preferred_port)
     if existing_port is not None:

@@ -82,6 +82,8 @@
   let selectedPinColor = "#2563eb";
   let pinMode = false;
   let setupDismissed = false;
+  let mapsReqId = 0;
+  let savingPin = false;
 
   // View state (Web Mercator center lat/lon + fractional zoom)
   let viewLat = 20.0;
@@ -204,15 +206,20 @@
   }
 
   async function toggleTheme() {
-    const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    const prev = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    const next = prev === "dark" ? "light" : "dark";
     applyTheme(next);
     try {
-      await fetch("/api/config", {
+      const res = await fetch("/api/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ theme: next }),
       });
-    } catch (_) {}
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (_) {
+      applyTheme(prev);
+      showToast("Could not save theme preference.");
+    }
   }
 
   // ---- Tile Cache ----
@@ -554,11 +561,13 @@
 
   // ---- Data Loading ----
   async function loadMaps(query = "") {
+    const reqId = ++mapsReqId;
     try {
       const url = query ? `/api/maps?q=${encodeURIComponent(query)}` : "/api/maps";
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      if (reqId !== mapsReqId) return;
       maps = Array.isArray(data.maps) ? data.maps : [];
       mapsDir = data.maps_dir || "maps/";
       dmMapsDirLabel.textContent = mapsDir;
@@ -583,7 +592,11 @@
       } else if (activeMap) {
         const still = maps.find((m) => m.id === activeMap.id);
         activeMap = still || null;
-        if (!activeMap && hasRaster) selectMap(maps.find((m) => !m.is_vector), false);
+        if (!activeMap && hasRaster) {
+          selectMap(maps.find((m) => !m.is_vector), false);
+        } else if (!activeMap) {
+          dmAttribLabel.classList.add("hidden");
+        }
       }
       scheduleRender();
     } catch (err) {
@@ -622,7 +635,7 @@
               <span class="dm-item-title">${escapeHtml(m.title)}</span>
               <span class="dm-type-badge ${badgeCls}">${escapeHtml(badgeText)}</span>
             </div>
-            <div class="dm-item-sub">${escapeHtml(m.format.toUpperCase())} · z${m.minzoom}–${m.maxzoom} · ${m.tile_count.toLocaleString()} tiles · ${escapeHtml(m.size_label)}</div>
+            <div class="dm-item-sub">${escapeHtml((m.format || "").toUpperCase())} · z${m.minzoom}–${m.maxzoom} · ${Number(m.tile_count || 0).toLocaleString()} tiles · ${escapeHtml(m.size_label || "")}</div>
           </button>
         `;
       })
@@ -740,6 +753,10 @@
 
   async function savePinForm(e) {
     e.preventDefault();
+    if (savingPin) return;
+    savingPin = true;
+    const submitBtn = dmPinForm.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
     const payload = {
       id: editingPinId || undefined,
       name: dmPinNameInput.value.trim(),
@@ -767,6 +784,9 @@
       showToast(`Saved pin "${data.pin.name}".`);
     } catch (_) {
       showToast("Could not save pin.");
+    } finally {
+      savingPin = false;
+      if (submitBtn) submitBtn.disabled = false;
     }
   }
 
@@ -883,7 +903,7 @@
     if (isDragging && activePointers.size === 0) {
       isDragging = false;
       canvas.classList.remove("dragging");
-      if (!dragMoved) {
+      if (e.type === "pointerup" && !dragMoved) {
         if (pinMode) {
           const ll = screenToLatLon(e.offsetX, e.offsetY);
           setPinMode(false);

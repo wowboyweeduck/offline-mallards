@@ -274,7 +274,8 @@
 
     document.body.style.setProperty("--home-wallpaper-dim", String(dimAlpha));
     if (wpUrl) {
-      document.body.style.setProperty("--home-wallpaper-url", `url("${wpUrl}")`);
+      const safeWpUrl = wpUrl.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      document.body.style.setProperty("--home-wallpaper-url", `url("${safeWpUrl}")`);
     } else {
       document.body.style.removeProperty("--home-wallpaper-url");
     }
@@ -293,7 +294,8 @@
   function updateWallpaperPreview() {
     const wpUrl = appState?.config?.home_wallpaper_url || "";
     if (wpUrl) {
-      wallpaperPreview.style.backgroundImage = `url("${wpUrl}")`;
+      const safeWpUrl = wpUrl.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      wallpaperPreview.style.backgroundImage = `url("${safeWpUrl}")`;
       wallpaperPreview.classList.add("has-image");
       wallpaperPreview.innerHTML = "";
       removeWallpaperBtn.classList.remove("hidden");
@@ -664,6 +666,7 @@
       }
       return data;
     } catch {
+      if (reqId !== ollamaModelsReqId) return { running: false, models: [] };
       if (updateSettingsUi) {
         ollamaStatusBadge.className = "ollama-status-badge err";
         ollamaStatusBadge.textContent = "Error";
@@ -926,8 +929,10 @@
         aiCurrentZim = appState?.config?.ollama_search_zim || "";
       }
     }
+    const reqId = navRequestId;
     if (!ollamaModelsCache.length) {
       await loadOllamaModels();
+      if (reqId !== navRequestId || currentView !== "ai") return;
     } else {
       populateModelSelect(aiModelSelect, ollamaModelsCache, aiCurrentModel, "No model");
     }
@@ -1079,6 +1084,46 @@
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let hadStreamError = false;
+
+      const handleStreamLine = (line) => {
+        if (!line.trim()) return;
+        let evt;
+        try { evt = JSON.parse(line); } catch { return; }
+
+        if (evt.type === "status") {
+          statusEl.innerHTML = `<span class="ai-spinner"></span> ${escapeHtml(evt.text || "Working...")}`;
+        } else if (evt.type === "warning") {
+          warningEl.textContent = evt.text || "";
+          warningEl.classList.remove("hidden");
+        } else if (evt.type === "sources" && Array.isArray(evt.sources) && evt.sources.length > 0) {
+          activeSources = evt.sources;
+          sourcesWrap.querySelector(".ai-sources-label").textContent =
+            `Sources from ${evt.archive_name || "Kiwix"} (${activeSources.length})`;
+          sourcesGrid.innerHTML = activeSources.map((s) => `
+            <a class="ai-source-card" href="${escapeHtml(s.url)}" data-title="${escapeHtml(s.title)}" title="${escapeHtml(s.snippet || s.title)}">
+              <span class="ai-source-num">${s.index}</span>
+              <span class="ai-source-title">${escapeHtml(s.title)}</span>
+            </a>`).join("");
+          sourcesWrap.classList.remove("hidden");
+        } else if (evt.type === "thinking") {
+          rawThinking += evt.delta || "";
+          statusEl.innerHTML = `<span class="ai-spinner"></span> Thinking...`;
+          scheduleRender();
+        } else if (evt.type === "content") {
+          rawContent += evt.delta || "";
+          statusEl.innerHTML = `<span class="ai-spinner"></span> Writing...`;
+          scheduleRender();
+        } else if (evt.type === "error") {
+          hadStreamError = true;
+          errorEl.textContent = evt.error || "Unknown error.";
+          errorEl.classList.remove("hidden");
+        } else if (evt.type === "done") {
+          statusEl.textContent = activeSources.length
+            ? `Answered using ${activeSources.length} Kiwix source${activeSources.length === 1 ? "" : "s"}`
+            : "Done";
+        }
+      };
 
       while (true) {
         const { value, done } = await reader.read();
@@ -1086,50 +1131,15 @@
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
         buffer = lines.pop() || "";
-
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          let evt;
-          try { evt = JSON.parse(line); } catch { continue; }
-
-          if (evt.type === "status") {
-            statusEl.innerHTML = `<span class="ai-spinner"></span> ${escapeHtml(evt.text || "Working...")}`;
-          } else if (evt.type === "warning") {
-            warningEl.textContent = evt.text || "";
-            warningEl.classList.remove("hidden");
-          } else if (evt.type === "sources" && Array.isArray(evt.sources)) {
-            activeSources = evt.sources;
-            sourcesWrap.querySelector(".ai-sources-label").textContent =
-              `Sources from ${evt.archive_name || "Kiwix"} (${activeSources.length})`;
-            sourcesGrid.innerHTML = activeSources.map((s) => `
-              <a class="ai-source-card" href="${escapeHtml(s.url)}" data-title="${escapeHtml(s.title)}" title="${escapeHtml(s.snippet || s.title)}">
-                <span class="ai-source-num">${s.index}</span>
-                <span class="ai-source-title">${escapeHtml(s.title)}</span>
-              </a>`).join("");
-            sourcesWrap.classList.remove("hidden");
-          } else if (evt.type === "thinking") {
-            rawThinking += evt.delta || "";
-            statusEl.innerHTML = `<span class="ai-spinner"></span> Thinking...`;
-            scheduleRender();
-          } else if (evt.type === "content") {
-            rawContent += evt.delta || "";
-            statusEl.innerHTML = `<span class="ai-spinner"></span> Writing...`;
-            scheduleRender();
-          } else if (evt.type === "error") {
-            errorEl.textContent = evt.error || "Unknown error.";
-            errorEl.classList.remove("hidden");
-          } else if (evt.type === "done") {
-            statusEl.textContent = activeSources.length
-              ? `Answered using ${activeSources.length} Kiwix source${activeSources.length === 1 ? "" : "s"}`
-              : "Done";
-          }
-        }
+        for (const line of lines) handleStreamLine(line);
       }
+      buffer += decoder.decode();
+      if (buffer.trim()) handleStreamLine(buffer);
 
       cancelScheduledRender();
       const finalParsed = splitThinkTags(rawContent);
       const finalAssistantText = finalParsed.content.trim();
-      if (finalAssistantText && sessionId === aiChatSessionId) {
+      if (finalAssistantText && !hadStreamError && sessionId === aiChatSessionId) {
         aiConversation.push({ role: "assistant", content: finalAssistantText });
         assistantPushed = true;
       }
@@ -1624,6 +1634,7 @@
   headerLogo.addEventListener("click", (e) => {
     e.preventDefault();
     navRequestId += 1;
+    setAiModeActive(false);
     history.pushState({}, "", "/");
     showView("home");
     homeSearchInput.focus();
@@ -1705,7 +1716,7 @@
   aiChatForm.addEventListener("submit", (e) => {
     e.preventDefault();
     const val = aiChatInput.value.trim();
-    if (!val) return;
+    if (!val || aiAbortController) return;
     aiChatInput.value = "";
     aiChatInput.style.height = "auto";
     sendAiPrompt(val);
@@ -2030,6 +2041,7 @@
       openAiModeWithPrompt("", false);
     } else {
       navRequestId += 1;
+      setAiModeActive(false);
       showView("home");
     }
   });

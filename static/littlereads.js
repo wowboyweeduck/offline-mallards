@@ -60,6 +60,7 @@
   let activeCatFilter = "all";
   let activeShelfFilter = "all";
   let currentItem = null;
+  let readsReqId = 0;
   let fontSizePx = 17;
   let paperMode = "default";
   let wrapLines = true;
@@ -130,7 +131,7 @@
       let s = escapeHtml(line);
       s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
       s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
-      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/(?!\/)[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
       return s;
     };
 
@@ -224,8 +225,8 @@
       const cat = btn.dataset.cat;
       if (cat === "all") {
         btn.textContent = `All (${storage.total_items})`;
-      } else if (cats[cat]) {
-        btn.textContent = `${CAT_LABELS[cat]} (${cats[cat].count})`;
+      } else if (CAT_LABELS[cat]) {
+        btn.textContent = `${CAT_LABELS[cat]} (${cats[cat]?.count || 0})`;
       }
       btn.classList.toggle("active", cat === activeCatFilter);
     });
@@ -389,11 +390,15 @@
   }
 
   async function loadReads(query = "") {
+    const reqId = ++readsReqId;
     try {
       const res = await fetch(`/api/littlereads?q=${encodeURIComponent(query)}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      lrData = await res.json();
+      const data = await res.json();
+      if (reqId !== readsReqId) return;
+      lrData = data;
     } catch (err) {
+      if (reqId !== readsReqId) return;
       lrStorageHeadline.textContent = "Could not load reads";
       lrStorageSub.textContent = ` · ${err.message || err}`;
       lrGrid.innerHTML = "";

@@ -331,14 +331,14 @@ class KiwixSearchParser(HTMLParser):
             if href:
                 self._current["href"] = href
                 self._in_link = True
+        elif self._in_snippet and tag in ("div", "cite"):
+            self._snippet_depth += 1
         elif self._in_li and tag == "cite":
             self._in_snippet = True
             self._snippet_depth = 1
         elif self._in_li and tag == "div" and ("snippet" in cls.split() or "result-snippet" in cls.split()):
             self._in_snippet = True
             self._snippet_depth = 1
-        elif self._in_snippet and tag in ("div", "cite"):
-            self._snippet_depth += 1
 
     def handle_endtag(self, tag: str) -> None:
         if self._in_link and tag == "a":
@@ -421,6 +421,9 @@ class DuckSearchApp:
         self.kiwix_books: dict[str, dict[str, str]] = {}  # zim_filename -> {content_id, title, summary}
         self.kiwix_error: str = ""
         self.kiwix_running_key: tuple[Any, ...] = ()
+        self._kiwix_starting: bool = False
+        self._kiwix_last_fail_key: tuple[Any, ...] = ()
+        self._kiwix_last_fail_at: float = 0.0
         self._kiwix_enabled_paths: list[str] = []
         self._ducktube_folder_map: dict[str, Path] = {}
         self._maps_registry: dict[str, dict[str, Any]] = {}
@@ -1684,6 +1687,8 @@ class DuckSearchApp:
     def ensure_kiwix_synced_async(self) -> None:
         """If enabled ZIMs changed (e.g. newly dropped files), restart kiwix-serve in background."""
         with self.lock:
+            if self._kiwix_starting:
+                return
             kiwix_dir = resolve_dir(self.config["kiwix_dir"])
             enabled_zims: list[str] = []
             for src in self.config.get("sources", []):
@@ -1691,14 +1696,36 @@ class DuckSearchApp:
                     p = kiwix_dir / src["filename"]
                     if p.is_file():
                         enabled_zims.append(str(p))
-            desired_key = (int(self.config.get("kiwix_port", 8081)), tuple(enabled_zims))
+            try:
+                kport = int(self.config.get("kiwix_port", 8081))
+            except (TypeError, ValueError):
+                kport = 8081
+            desired_key = (kport, tuple(enabled_zims))
             if desired_key == self.kiwix_running_key and (
                 not enabled_zims or (self.kiwix_proc and self.kiwix_proc.poll() is None)
             ):
                 return
+            if enabled_zims and not find_kiwix_serve():
+                return
+            if desired_key == self._kiwix_last_fail_key and (time.monotonic() - self._kiwix_last_fail_at) < 30.0:
+                return
+            self._kiwix_starting = True
+
+        def _run_sync() -> None:
+            try:
+                self._ensure_kiwix_running(force=False)
+                with self.lock:
+                    if self.kiwix_error:
+                        self._kiwix_last_fail_key = desired_key
+                        self._kiwix_last_fail_at = time.monotonic()
+                    else:
+                        self._kiwix_last_fail_key = ()
+            finally:
+                with self.lock:
+                    self._kiwix_starting = False
+
         threading.Thread(
-            target=self._ensure_kiwix_running,
-            kwargs={"force": False},
+            target=_run_sync,
             daemon=True,
             name="kiwix-resync",
         ).start()
@@ -1866,11 +1893,16 @@ class DuckSearchApp:
             elif book_name_attr.lower() in stem_to_filename:
                 matched_fname = stem_to_filename[book_name_attr.lower()]
             else:
-                # Best-effort match against filename prefixes
+                # Best-effort match against filename prefixes, preferring the longest match
+                best_len = 0
                 for stem, fname in stem_to_filename.items():
-                    if cid_low.startswith(stem) or stem.startswith(no_date_cid):
-                        matched_fname = fname
-                        break
+                    if not stem:
+                        continue
+                    if (cid_low.startswith(stem)) or (no_date_cid and stem.startswith(no_date_cid)):
+                        match_len = len(stem) if cid_low.startswith(stem) else len(no_date_cid)
+                        if match_len > best_len:
+                            best_len = match_len
+                            matched_fname = fname
 
             if matched_fname:
                 books[matched_fname] = {
@@ -1995,6 +2027,46 @@ class DuckSearchApp:
 
     def update_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
+            # Validate inputs that can raise ValueError before mutating self.config or disk state
+            validated_exts: dict[str, str] | None = None
+            if "shortcut_exts" in payload and isinstance(payload["shortcut_exts"], dict):
+                current_exts = self.get_shortcut_exts()
+                updated_exts = dict(current_exts)
+                labels = {
+                    "html": "Local HTML",
+                    "wiki": "Kiwix",
+                    "watch": "DuckTube",
+                    "read": "Little Reads",
+                    "map": "DuckMaps",
+                }
+                for key in DEFAULT_SHORTCUT_EXTS:
+                    if key in payload["shortcut_exts"]:
+                        raw_val = payload["shortcut_exts"][key]
+                        if not isinstance(raw_val, str):
+                            raise ValueError(f"{labels[key]} extension must be text.")
+                        cleaned = raw_val.strip().lstrip(".").lower()
+                        if not SHORTCUT_EXT_RE.match(cleaned):
+                            raise ValueError(
+                                f"{labels[key]} extension must be 1–20 letters or numbers with no spaces."
+                            )
+                        updated_exts[key] = cleaned
+                seen_exts: dict[str, str] = {}
+                for key, val in updated_exts.items():
+                    if val in seen_exts:
+                        other = labels[seen_exts[val]]
+                        raise ValueError(
+                            f"Duplicate extension '.{val}': {labels[key]} and {other} cannot use the same ending."
+                        )
+                    seen_exts[val] = key
+                validated_exts = updated_exts
+
+            validated_ollama_url: str | None = None
+            if "ollama_url" in payload and isinstance(payload["ollama_url"], str):
+                candidate_url = (payload["ollama_url"].strip() or DEFAULT_OLLAMA_URL).rstrip("/")
+                if not candidate_url.startswith(("http://", "https://")):
+                    raise ValueError("Ollama URL must start with http:// or https://")
+                validated_ollama_url = candidate_url
+
             old_kiwix_dir = self.config.get("kiwix_dir")
             old_enabled = [
                 s.get("filename")
@@ -2050,36 +2122,8 @@ class DuckSearchApp:
                 with self.lock:
                     self._maps_registry = {}
 
-            if "shortcut_exts" in payload and isinstance(payload["shortcut_exts"], dict):
-                current_exts = self.get_shortcut_exts()
-                updated_exts = dict(current_exts)
-                labels = {
-                    "html": "Local HTML",
-                    "wiki": "Kiwix",
-                    "watch": "DuckTube",
-                    "read": "Little Reads",
-                    "map": "DuckMaps",
-                }
-                for key in DEFAULT_SHORTCUT_EXTS:
-                    if key in payload["shortcut_exts"]:
-                        raw_val = payload["shortcut_exts"][key]
-                        if not isinstance(raw_val, str):
-                            raise ValueError(f"{labels[key]} extension must be text.")
-                        cleaned = raw_val.strip().lstrip(".").lower()
-                        if not SHORTCUT_EXT_RE.match(cleaned):
-                            raise ValueError(
-                                f"{labels[key]} extension must be 1–20 letters or numbers with no spaces."
-                            )
-                        updated_exts[key] = cleaned
-                seen_exts: dict[str, str] = {}
-                for key, val in updated_exts.items():
-                    if val in seen_exts:
-                        other = labels[seen_exts[val]]
-                        raise ValueError(
-                            f"Duplicate extension '.{val}': {labels[key]} and {other} cannot use the same ending."
-                        )
-                    seen_exts[val] = key
-                self.config["shortcut_exts"] = updated_exts
+            if validated_exts is not None:
+                self.config["shortcut_exts"] = validated_exts
 
             if "home_wallpaper_dim" in payload:
                 try:
@@ -2094,14 +2138,12 @@ class DuckSearchApp:
             if "ollama_enabled" in payload:
                 self.config["ollama_enabled"] = bool(payload["ollama_enabled"])
 
-            for key in ("ollama_url", "ollama_model", "ollama_search_zim"):
+            if validated_ollama_url is not None:
+                self.config["ollama_url"] = validated_ollama_url
+
+            for key in ("ollama_model", "ollama_search_zim"):
                 if key in payload and isinstance(payload[key], str):
-                    val = payload[key].strip()
-                    if key == "ollama_url":
-                        val = (val or DEFAULT_OLLAMA_URL).rstrip("/")
-                        if not val.startswith(("http://", "https://")):
-                            raise ValueError("Ollama URL must start with http:// or https://")
-                    self.config[key] = val
+                    self.config[key] = payload[key].strip()
 
             if "ollama_math_mode" in payload and payload["ollama_math_mode"] in ("latex", "unicode"):
                 self.config["ollama_math_mode"] = payload["ollama_math_mode"]
@@ -2198,7 +2240,14 @@ class DuckSearchApp:
         with self.lock:
             WALLPAPERS_DIR.mkdir(parents=True, exist_ok=True)
             old_name = self.config.get("home_wallpaper", "")
-            if old_name:
+            new_name = f"wallpaper_{int(time.time() * 1000)}{ext}"
+            target = WALLPAPERS_DIR / new_name
+            target.write_bytes(raw_bytes)
+            self.config["home_wallpaper"] = new_name
+            self.config["home_bg_mode"] = "image"
+            self._save_config()
+
+            if old_name and old_name != new_name:
                 old_path = (WALLPAPERS_DIR / old_name).resolve()
                 try:
                     old_path.relative_to(WALLPAPERS_DIR.resolve())
@@ -2206,13 +2255,6 @@ class DuckSearchApp:
                         old_path.unlink()
                 except (ValueError, OSError):
                     pass
-
-            new_name = f"wallpaper_{int(time.time() * 1000)}{ext}"
-            target = WALLPAPERS_DIR / new_name
-            target.write_bytes(raw_bytes)
-            self.config["home_wallpaper"] = new_name
-            self.config["home_bg_mode"] = "image"
-            self._save_config()
             return self.get_public_state()
 
     def clear_home_wallpaper(self) -> dict[str, Any]:
@@ -2826,11 +2868,105 @@ class DuckSearchApp:
 
         return queries if queries else [user_query]
 
+    def _judge_ollama_search_hits(
+        self,
+        ollama_url: str,
+        model: str,
+        user_query: str,
+        hits: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Ask Ollama which candidate Kiwix hits actually relate to the user's question."""
+        if not hits or not ollama_url or not model:
+            return hits[:5]
+
+        lines: list[str] = []
+        for idx, hit in enumerate(hits, start=1):
+            title = str(hit.get("title") or "").strip()
+            snippet = re.sub(r"\s+", " ", str(hit.get("snippet") or "")).strip()
+            if len(snippet) > 220:
+                snippet = snippet[:217].rstrip() + "..."
+            entry = f"{idx}. {title}"
+            if snippet:
+                entry += f" — {snippet}"
+            lines.append(entry)
+
+        judge_prompt = (
+            "You filter encyclopedia search results for relevance to a user's question.\n"
+            "Given the user's question and a numbered list of candidate articles (title and snippet):\n"
+            "- Select ONLY the articles that directly help answer or explain the user's question.\n"
+            "- Drop articles that are unrelated, off-topic, or only share a coincidental word.\n"
+            "- Output ONLY the relevant item numbers separated by commas (for example: 1, 3).\n"
+            "- If NONE of the articles are relevant, output only: NONE\n"
+            "- Do NOT include explanations, titles, or extra text."
+        )
+        base_body: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": judge_prompt},
+                {
+                    "role": "user",
+                    "content": f"Question: {user_query}\n\nCandidates:\n" + "\n".join(lines),
+                },
+            ],
+            "stream": False,
+            "options": {"temperature": 0, "num_predict": 40},
+        }
+
+        def _call(include_think: bool) -> dict[str, Any]:
+            body = dict(base_body)
+            if include_think:
+                body["think"] = False
+            req = urllib.request.Request(
+                f"{ollama_url}/api/chat",
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30.0) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="ignore"))
+
+        try:
+            try:
+                data = _call(include_think=True)
+            except urllib.error.HTTPError as exc:
+                try:
+                    err_body = exc.read().decode("utf-8", errors="ignore")
+                finally:
+                    exc.close()
+                if exc.code == 400 and "think" in err_body.lower():
+                    data = _call(include_think=False)
+                else:
+                    return hits[:3]
+        except Exception:
+            return hits[:3]
+
+        raw = ((data.get("message") or {}).get("content") or "").strip()
+        raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL | re.IGNORECASE).strip()
+        if not raw:
+            return hits[:3]
+        if raw.upper().strip(" .!`\"'") == "NONE":
+            return []
+
+        selected: list[dict[str, Any]] = []
+        seen_idx: set[int] = set()
+        for tok in re.findall(r"\b(\d+)\b", raw):
+            num = int(tok)
+            if 1 <= num <= len(hits) and num not in seen_idx:
+                seen_idx.add(num)
+                selected.append(hits[num - 1])
+                if len(selected) >= 5:
+                    break
+
+        return selected if selected else hits[:3]
+
     def _search_zim_for_ai(
         self,
         query: str,
         override_zim: str | None = None,
         queries: list[str] | None = None,
+        ollama_url: str = "",
+        model: str = "",
+        status_cb: Any = None,
     ) -> tuple[list[dict[str, Any]], str, str]:
         """Search the single configured (or per-chat selected) Kiwix archive for AI Mode grounding."""
         self._maybe_refresh_kiwix_catalog()
@@ -2859,8 +2995,21 @@ class DuckSearchApp:
         if not search_terms:
             return ([], label, "")
 
+        max_candidates = 6
         search_errors: list[str] = []
-        per_query_hits = [self._search_single_zim(src, term, 0, search_errors)[:5] for term in search_terms]
+        if len(search_terms) == 1:
+            per_query_hits = [self._search_single_zim(src, search_terms[0], 0, search_errors)[:5]]
+        else:
+            def _run_one(term: str) -> tuple[list[dict[str, Any]], list[str]]:
+                errs: list[str] = []
+                res = self._search_single_zim(src, term, 0, errs)[:5]
+                return res, errs
+
+            per_query_hits = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(search_terms)) as pool:
+                for res, errs in pool.map(_run_one, search_terms):
+                    per_query_hits.append(res)
+                    search_errors.extend(errs)
         hits: list[dict[str, Any]] = []
         seen_urls: set[str] = set()
         # Interleave hits across queries so multiple topics are represented fairly
@@ -2874,9 +3023,9 @@ class DuckSearchApp:
                     continue
                 seen_urls.add(u)
                 hits.append(h)
-                if len(hits) >= 5:
+                if len(hits) >= max_candidates:
                     break
-            if len(hits) >= 5:
+            if len(hits) >= max_candidates:
                 break
 
         if not hits:
@@ -2884,9 +3033,16 @@ class DuckSearchApp:
                 return ([], label, search_errors[0])
             return ([], label, "")
 
-        # Fetch plain-text excerpts from the top 3 hits in parallel
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            futs = [pool.submit(self._fetch_article_excerpt, h["url"], 1800) for h in hits[:3]]
+        if ollama_url and model:
+            if status_cb:
+                status_cb(f"Checking {len(hits)} candidate source{'s' if len(hits) != 1 else ''} for relevance...")
+            hits = self._judge_ollama_search_hits(ollama_url, model, query, hits)
+            if not hits:
+                return ([], label, "")
+
+        # Fetch plain-text excerpts for all approved hits in parallel
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(hits), 5)) as pool:
+            futs = [pool.submit(self._fetch_article_excerpt, h["url"], 1800) for h in hits]
             excerpts = []
             for fut in futs:
                 try:
@@ -3282,6 +3438,9 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=400)
                 return
+            except OSError as exc:
+                self._send_json({"error": f"Could not save wallpaper: {exc}"}, status=500)
+                return
             self._send_json(state)
             return
 
@@ -3442,6 +3601,9 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                         last_user,
                         override_zim=override_zim,
                         queries=planned_queries,
+                        ollama_url=ollama_url,
+                        model=model,
+                        status_cb=lambda msg: self._emit_ndjson({"type": "status", "text": msg}),
                     )
                     if warn_msg:
                         self._emit_ndjson({"type": "warning", "text": warn_msg})
@@ -3462,12 +3624,12 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                         for s in sources:
                             context_blocks.append(f"[{s['index']}] {s['title']} ({s['source_name']})\n{s['excerpt']}")
                         grounding_block = (
-                            f"Use the following search results from the local Kiwix archive \"{label}\" to ground your answer. "
-                            f"Cite relevant sources inline using [1], [2], etc. If the sources do not fully answer the question, say so clearly and supplement carefully.\n\n"
+                            f"Use the following relevant search results from the local Kiwix archive \"{label}\" to ground your answer. "
+                            f"Cite only the sources you actually use inline with [1], [2], etc. If the sources do not fully answer the question, say so clearly and supplement carefully.\n\n"
                             + "\n\n---\n\n".join(context_blocks)
                         )
                     else:
-                        self._emit_ndjson({"type": "status", "text": f"No matching pages in {label}; answering directly..."})
+                        self._emit_ndjson({"type": "status", "text": f"No relevant pages in {label}; answering directly..."})
 
         system_parts = ["You are Offline Mallards AI, a helpful offline assistant.", math_instruction]
         if grounding_block:
@@ -3657,8 +3819,18 @@ def bind_duck_server(preferred_port: int, skip_ports: set[int] | None = None) ->
 
 
 def main(open_browser: bool | None = None) -> None:
-    preferred_port = int(APP.config.get("port", 8080))
-    kiwix_port = int(APP.config.get("kiwix_port", 8081))
+    try:
+        preferred_port = int(APP.config.get("port", 8080))
+        if not (1 <= preferred_port <= 65535):
+            preferred_port = 8080
+    except (TypeError, ValueError):
+        preferred_port = 8080
+    try:
+        kiwix_port = int(APP.config.get("kiwix_port", 8081))
+        if not (1 <= kiwix_port <= 65535):
+            kiwix_port = 8081
+    except (TypeError, ValueError):
+        kiwix_port = 8081
     server, port = bind_duck_server(preferred_port, skip_ports={kiwix_port})
     url = f"http://127.0.0.1:{port}"
     threading.Thread(target=APP.start, daemon=True, name="kiwix-startup").start()
