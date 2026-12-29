@@ -474,7 +474,7 @@ class DuckSearchApp:
         self._has_explicit_ducktube_mode = False
         if CONFIG_PATH.exists():
             try:
-                loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
                 if isinstance(loaded, dict):
                     self._has_explicit_ducktube_mode = loaded.get("ducktube_mode") in ("simple", "advanced")
                     defaults.update(loaded)
@@ -2734,15 +2734,13 @@ def main(open_browser: bool | None = None) -> None:
     port = int(APP.config.get("port", 8080))
     url = f"http://127.0.0.1:{port}"
     server = ThreadingHTTPServer(("127.0.0.1", port), DuckRequestHandler)
-    APP.start()
+    threading.Thread(target=APP.start, daemon=True, name="kiwix-startup").start()
     print(f"Offline Mallards running at {url}")
     print(f"Data folder: {DATA_DIR}")
-    if APP.kiwix_error:
-        print(f"[kiwix] {APP.kiwix_error}")
 
     should_open = open_browser if open_browser is not None else (IS_FROZEN or "--open-browser" in sys.argv)
     if should_open:
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
 
     def handle_sig(signum: int, frame: Any) -> None:
         sys.exit(0)

@@ -11,6 +11,8 @@ import os
 import subprocess
 import sys
 import threading
+import time
+import urllib.request
 import webbrowser
 from pathlib import Path
 
@@ -57,6 +59,20 @@ def _create_tray_image():
     return img
 
 
+def _open_when_ready(url: str, stop_event: threading.Event, timeout: float = 8.0) -> None:
+    """Wait until the local HTTP server responds before opening the browser."""
+    deadline = time.monotonic() + timeout
+    while not stop_event.is_set() and time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=0.5) as resp:
+                if resp.status < 500:
+                    break
+        except Exception:
+            time.sleep(0.1)
+    if not stop_event.is_set():
+        webbrowser.open(url)
+
+
 def _run_with_tray(httpd: om_server.ThreadingHTTPServer, url: str) -> None:
     import pystray
 
@@ -77,15 +93,27 @@ def _run_with_tray(httpd: om_server.ThreadingHTTPServer, url: str) -> None:
     )
 
     icon = pystray.Icon("OfflineMallards", _create_tray_image(), "Offline Mallards", menu)
+    stop_event = threading.Event()
 
     threading.Thread(target=om_server.APP.start, daemon=True, name="kiwix-startup").start()
     server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     server_thread.start()
-    threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+    threading.Thread(
+        target=_open_when_ready,
+        args=(url, stop_event),
+        daemon=True,
+        name="browser-open",
+    ).start()
 
     try:
-        icon.run()
+        try:
+            icon.run()
+        except Exception:
+            # Tray icon unavailable (e.g. restricted session) — keep serving until terminated.
+            while server_thread.is_alive():
+                server_thread.join(timeout=0.5)
     finally:
+        stop_event.set()
         try:
             om_server.APP._stop_kiwix()
         finally:
