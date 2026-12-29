@@ -1,6 +1,6 @@
 # Offline Mallards
 
-An offline, Google-style search engine and media hub that indexes local HTML folders and Kiwix `.zim` archives in one place, complete with local video playback (**DuckTube**), URL-style shortcuts, and optional **Ollama AI Mode**.
+An offline, Google-style search engine and media hub that indexes local HTML folders, Kiwix `.zim` archives, videos, and documents in one place, complete with local video playback (**DuckTube**), an offline reader (**Little Reads**), customizable URL-style shortcuts, and optional **Ollama AI Mode**.
 
 ## Still in development!
 
@@ -18,7 +18,7 @@ When i was going to build it i ran into a wall sure i can code python and some h
 
 ## Features
 
-- **Unified Local Search (`html_files/` + Kiwix):** Drop multi-file HTML projects or games into subfolders under `html_files/` (underscores and hyphens become spaces, e.g., `duck_soccer/` becomes **Duck Soccer**). Offline Mallards also discovers `.zim` files in your configured Kiwix folder and manages a local `kiwix-serve` process automatically.
+- **Unified Local Search (`html_files/` + Kiwix + DuckTube + Little Reads):** Drop multi-file HTML projects or games into subfolders under `html_files/` (underscores and hyphens become spaces, e.g., `duck_soccer/` becomes **Duck Soccer**). Offline Mallards also discovers `.zim` files in your configured Kiwix folder (managing a local `kiwix-serve` process automatically), DuckTube videos in `vids/`, and Little Reads files in `reads/`.
 - **Source Hierarchy & Deduplication:** Reorder sources in Settings. When multiple sources contain a result with the same name, only the highest-priority copy is shown by default, with an expandable toggle underneath to view lower-priority matches.
 - **DuckTube (Offline Video Player):** Accessible via `/ducktube`, the DuckTube button, or `ducktube.com`. Auto-creates `vids/360p/`, `vids/480p/`, and `vids/720p/` (configurable in Settings), tracks total and per-resolution storage in GB, streams with HTTP `206` byte-range seeking, supports matching thumbnails (`.jpg`, `.jpeg`, `.png`, `.webp`), and switches resolutions when filenames match across folders. Supported containers: `.mp4`, `.webm`, `.mkv`, `.mov`, `.m4v`, `.ogv` (actual playback depends on browser codec support).
 - **Little Reads (Offline Reader):** Accessible via `/littlereads`, the Little Reads button, or `littlereads.com`. Auto-creates `reads/` (configurable in Settings) and supports PDFs, Markdown (`.md`, `.markdown`), plain text/notes (`.txt`, `.log`, `.csv`, `.json`), sandboxed HTML documents, and images/comics (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.svg`). Subfolders become shelves, matching images act as covers, and text/markdown include font size, line-wrap, and Paper/Sepia/Dark reading modes.
