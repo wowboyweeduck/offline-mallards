@@ -57,7 +57,8 @@ STATIC_DIR = RESOURCE_DIR / "static" if (RESOURCE_DIR / "static").is_dir() else 
 WALLPAPERS_DIR = DATA_DIR / "wallpapers"
 CONFIG_PATH = DATA_DIR / "config.json"
 ALLOWED_WALLPAPER_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
-MAX_WALLPAPER_BYTES = 25 * 1024 * 1024  # 25 MB
+MAX_WALLPAPER_BYTES = 25 * 1024 * 1024
+MAX_JSON_BODY_BYTES = 2 * 1024 * 1024  # 25 MB
 
 
 def ensure_data_dir_seeded() -> None:
@@ -348,8 +349,8 @@ class KiwixSearchParser(HTMLParser):
                 self._in_snippet = False
         elif self._in_li and tag == "li":
             if self._current.get("title") and self._current.get("href"):
-                self._current["title"] = re.sub(r"\s+", " ", html.unescape(self._current["title"])).strip()
-                snippet = re.sub(r"\s+", " ", html.unescape(self._current["snippet"])).strip()
+                self._current["title"] = re.sub(r"\s+", " ", self._current["title"]).strip()
+                snippet = re.sub(r"\s+", " ", self._current["snippet"]).strip()
                 if len(snippet) > 260:
                     snippet = snippet[:257].rstrip() + "..."
                 self._current["snippet"] = snippet
@@ -407,7 +408,7 @@ class ArticleTextExtractor(HTMLParser):
         self._total += len(text)
 
     def get_text(self) -> str:
-        raw = html.unescape("".join(self._parts))
+        raw = "".join(self._parts)
         raw = re.sub(r"[ \t]+", " ", raw)
         raw = re.sub(r"\n{3,}", "\n\n", raw)
         return raw.strip()[: self.max_chars]
@@ -623,7 +624,7 @@ class DuckSearchApp:
                 cur = conn.cursor()
                 tables = {
                     row[0].lower()
-                    for row in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    for row in cur.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").fetchall()
                 }
                 if "tiles" not in tables:
                     return None
@@ -1022,11 +1023,21 @@ class DuckSearchApp:
             return []
 
     def _save_map_pins(self, pins: list[dict[str, Any]]) -> None:
+        MAPS_PINS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        data = json.dumps(pins, indent=2)
+        fd, tmp_name = tempfile.mkstemp(prefix=".maps_pins.", suffix=".tmp", dir=str(MAPS_PINS_PATH.parent))
         try:
-            MAPS_PINS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            MAPS_PINS_PATH.write_text(json.dumps(pins, indent=2), encoding="utf-8")
-        except OSError as exc:
-            print(f"[warn] Could not save map pins: {exc}", file=sys.stderr)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, MAPS_PINS_PATH)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def upsert_map_pin(self, payload: dict[str, Any]) -> dict[str, Any]:
         name = str(payload.get("name") or "").strip()[:120]
@@ -1453,7 +1464,12 @@ class DuckSearchApp:
         for entry in entries:
             if entry.name.startswith("."):
                 continue
-            if entry.is_dir():
+            try:
+                is_dir = entry.is_dir()
+                is_file = entry.is_file()
+            except OSError:
+                continue
+            if is_dir:
                 entry_file = self._find_entry_html(entry)
                 if not entry_file:
                     continue
@@ -1473,7 +1489,7 @@ class DuckSearchApp:
                         "is_folder": True,
                     }
                 )
-            elif entry.is_file() and entry.suffix.lower() in (".html", ".htm"):
+            elif is_file and entry.suffix.lower() in (".html", ".htm"):
                 rel = entry.relative_to(html_dir).as_posix()
                 display_name = humanize_name(entry.stem)
                 meta = self._read_html_meta(entry)
@@ -1494,22 +1510,40 @@ class DuckSearchApp:
 
     def _find_entry_html(self, folder: Path) -> Path | None:
         # Prefer index.html at the root of the folder
-        for child in folder.iterdir():
-            if child.is_file() and child.name.lower() == "index.html":
+        try:
+            children = list(folder.iterdir())
+        except OSError:
+            return None
+        htmls: list[Path] = []
+        for child in children:
+            try:
+                if not child.is_file():
+                    continue
+            except OSError:
+                continue
+            if child.name.lower() == "index.html":
                 return child
+            if child.suffix.lower() in (".html", ".htm"):
+                htmls.append(child)
         # Fallback to first .html/.htm at root level
-        htmls = sorted(
-            [c for c in folder.iterdir() if c.is_file() and c.suffix.lower() in (".html", ".htm")],
-            key=lambda p: p.name.lower(),
-        )
         if htmls:
+            htmls.sort(key=lambda p: p.name.lower())
             return htmls[0]
         # Fallback to nested index.html or first html file
-        nested = sorted(
-            [p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in (".html", ".htm")],
-            key=lambda p: (0 if p.name.lower() == "index.html" else 1, p.as_posix().lower()),
-        )
-        return nested[0] if nested else None
+        nested: list[Path] = []
+        try:
+            for root, dirs, files in os.walk(folder):
+                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                root_path = Path(root)
+                for fname in files:
+                    if Path(fname).suffix.lower() in (".html", ".htm"):
+                        nested.append(root_path / fname)
+        except OSError:
+            pass
+        if not nested:
+            return None
+        nested.sort(key=lambda p: (0 if p.name.lower() == "index.html" else 1, p.as_posix().lower()))
+        return nested[0]
 
     def _read_html_meta(self, path: Path) -> dict[str, str]:
         parser = HtmlMetaParser()
@@ -1678,6 +1712,7 @@ class DuckSearchApp:
                 except Exception:
                     try:
                         self.kiwix_proc.kill()
+                        self.kiwix_proc.wait(timeout=3)
                     except Exception:
                         pass
             self.kiwix_proc = None
@@ -1866,7 +1901,10 @@ class DuckSearchApp:
 
         with self.lock:
             if self.kiwix_proc is proc and not self.kiwix_books:
-                self._parse_kiwix_catalog(xml_bytes, enabled_paths)
+                try:
+                    self._parse_kiwix_catalog(xml_bytes, enabled_paths)
+                except Exception:
+                    return
                 if self.kiwix_books:
                     self.kiwix_error = ""
 
@@ -2747,7 +2785,10 @@ class DuckSearchApp:
             try:
                 data = _call(include_think=True)
             except urllib.error.HTTPError as exc:
-                err_body = exc.read().decode("utf-8", errors="ignore")
+                try:
+                    err_body = exc.read().decode("utf-8", errors="ignore")
+                finally:
+                    exc.close()
                 if exc.code == 400 and "think" in err_body.lower():
                     data = _call(include_think=False)
                 else:
@@ -2891,25 +2932,34 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             pass
 
     def _serve_file(self, base_dir: Path, rel_path: str) -> None:
-        target = (base_dir / rel_path).resolve()
         try:
-            target.relative_to(base_dir.resolve())
+            base_resolved = base_dir.resolve()
+            target = (base_dir / rel_path).resolve()
+        except (ValueError, OSError):
+            self.send_error(400, "Bad Request")
+            return
+        try:
+            target.relative_to(base_resolved)
         except ValueError:
             self.send_error(403, "Forbidden")
             return
-        if target.is_dir():
-            index = target / "index.html"
-            if index.is_file():
-                target = index
-            else:
+        try:
+            if target.is_dir():
+                index = target / "index.html"
+                if index.is_file():
+                    target = index
+                else:
+                    self.send_error(404, "Not found")
+                    return
+            if not target.is_file():
                 self.send_error(404, "Not found")
                 return
-        if not target.is_file():
+            data = target.read_bytes()
+        except OSError:
             self.send_error(404, "Not found")
             return
 
         ctype, _ = mimetypes.guess_type(str(target))
-        data = target.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", ctype or "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))
@@ -2920,17 +2970,25 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             pass
 
     def _serve_media_range(self, base_dir: Path, rel_path: str) -> None:
-        target = (base_dir / rel_path).resolve()
         try:
-            target.relative_to(base_dir.resolve())
+            base_resolved = base_dir.resolve()
+            target = (base_dir / rel_path).resolve()
+        except (ValueError, OSError):
+            self.send_error(400, "Bad Request")
+            return
+        try:
+            target.relative_to(base_resolved)
         except ValueError:
             self.send_error(403, "Forbidden")
             return
-        if not target.is_file():
+        try:
+            if not target.is_file():
+                self.send_error(404, "Not found")
+                return
+            file_size = target.stat().st_size
+        except OSError:
             self.send_error(404, "Not found")
             return
-
-        file_size = target.stat().st_size
         ctype, _ = mimetypes.guess_type(str(target))
         if not ctype:
             ctype = "application/octet-stream"
@@ -2984,7 +3042,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                         break
                     self.wfile.write(chunk)
                     remaining -= len(chunk)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, OSError):
             pass
 
     def do_GET(self) -> None:
@@ -3046,6 +3104,8 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
+                if data.startswith(b"\x1f\x8b"):
+                    self.send_header("Content-Encoding", "gzip")
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "public, max-age=86400")
                 self.end_headers()
@@ -3122,12 +3182,15 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/ollama/models":
             qs = urllib.parse.parse_qs(parsed.query)
             override_url = qs.get("url", [None])[0]
+            if override_url and self._is_blocked_html_referer():
+                self._send_json({"error": "Forbidden from this origin."}, status=403)
+                return
             self._send_json(APP.get_ollama_models(override_url))
             return
 
         self.send_error(404, "Not found")
 
-    def _read_content_length(self) -> int | None:
+    def _read_content_length(self, max_bytes: int | None = None) -> int | None:
         raw_len = self.headers.get("Content-Length", "0")
         try:
             length = int(raw_len)
@@ -3137,27 +3200,51 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         if length < 0:
             self._send_json({"error": "Invalid Content-Length header."}, status=400)
             return None
+        if max_bytes is not None and length > max_bytes:
+            self._send_json({"error": "Request body is too large."}, status=413)
+            return None
         return length
 
     def _is_blocked_html_referer(self) -> bool:
-        referer = self.headers.get("Referer", "")
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
+            return True
+
+        host_hdr = (self.headers.get("Host") or "").strip().lower()
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            try:
+                parsed_origin = urllib.parse.urlparse(origin)
+                origin_netloc = parsed_origin.netloc.lower()
+                if parsed_origin.scheme not in ("http", "https") or not origin_netloc:
+                    return True
+                if host_hdr and origin_netloc != host_hdr:
+                    return True
+            except Exception:
+                return True
+
+        referer = (self.headers.get("Referer") or "").strip()
         if not referer:
             # Block browser requests that explicitly stripped Referer (e.g. no-referrer from /html/)
             return bool(self.headers.get("Sec-Fetch-Site") or self.headers.get("Sec-Fetch-Mode"))
         try:
-            ref_path = urllib.parse.urlparse(referer).path
+            parsed_ref = urllib.parse.urlparse(referer)
+            ref_netloc = parsed_ref.netloc.lower()
+            if host_hdr and ref_netloc and ref_netloc != host_hdr:
+                return True
+            ref_path = parsed_ref.path
         except Exception:
-            return False
+            return True
         return ref_path.startswith("/html/") or ref_path.startswith("/reads/")
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path in ("/api/config", "/api/wallpaper", "/api/ai/chat", "/api/pick-folder") and self._is_blocked_html_referer():
-            self._send_json({"error": "Forbidden from local HTML app."}, status=403)
+        if parsed.path in ("/api/config", "/api/wallpaper", "/api/ai/chat", "/api/pick-folder", "/api/maps/pins") and self._is_blocked_html_referer():
+            self._send_json({"error": "Forbidden from this origin."}, status=403)
             return
 
         if parsed.path == "/api/config":
-            length = self._read_content_length()
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
             if length is None:
                 return
             raw = self.rfile.read(length) if length > 0 else b"{}"
@@ -3199,7 +3286,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/pick-folder":
-            length = self._read_content_length()
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
             if length is None:
                 return
             raw = self.rfile.read(length) if length > 0 else b"{}"
@@ -3224,7 +3311,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/maps/pins":
-            length = self._read_content_length()
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
             if length is None:
                 return
             raw = self.rfile.read(length) if length > 0 else b"{}"
@@ -3240,6 +3327,9 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                 pin = APP.upsert_map_pin(payload)
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=400)
+                return
+            except OSError as exc:
+                self._send_json({"error": f"Could not save map pin: {exc}"}, status=500)
                 return
             self._send_json({"pin": pin, "pins": APP.load_map_pins()})
             return
@@ -3260,7 +3350,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             return False
 
     def _handle_ai_chat(self) -> None:
-        length = self._read_content_length()
+        length = self._read_content_length(MAX_JSON_BODY_BYTES)
         if length is None:
             return
         raw = self.rfile.read(length) if length > 0 else b"{}"
@@ -3402,14 +3492,35 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             )
             return urllib.request.urlopen(req, timeout=180.0)
 
+        def _parse_http_err(exc: urllib.error.HTTPError) -> str:
+            try:
+                err_body = exc.read().decode("utf-8", errors="ignore")
+            finally:
+                exc.close()
+            try:
+                parsed_err = json.loads(err_body).get("error", err_body)
+            except Exception:
+                parsed_err = err_body or f"Ollama HTTP {exc.code}"
+            return str(parsed_err)
+
         resp = None
         try:
             try:
                 resp = _open_ollama(include_think=True)
             except urllib.error.HTTPError as exc:
-                err_body = exc.read().decode("utf-8", errors="ignore")
+                try:
+                    err_body = exc.read().decode("utf-8", errors="ignore")
+                finally:
+                    exc.close()
                 if exc.code == 400 and "think" in err_body.lower():
-                    resp = _open_ollama(include_think=False)
+                    try:
+                        resp = _open_ollama(include_think=False)
+                    except urllib.error.HTTPError as retry_exc:
+                        self._emit_ndjson({"type": "error", "error": _parse_http_err(retry_exc)})
+                        return
+                    except Exception as retry_exc:
+                        self._emit_ndjson({"type": "error", "error": f"Could not connect to Ollama at {ollama_url}: {retry_exc}"})
+                        return
                 else:
                     try:
                         parsed_err = json.loads(err_body).get("error", err_body)
@@ -3469,7 +3580,11 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             if not pin_id:
                 self._send_json({"error": "Pin ID is required."}, status=400)
                 return
-            deleted = APP.delete_map_pin(pin_id)
+            try:
+                deleted = APP.delete_map_pin(pin_id)
+            except OSError as exc:
+                self._send_json({"error": f"Could not delete map pin: {exc}"}, status=500)
+                return
             if not deleted:
                 self._send_json({"error": "Pin not found."}, status=404)
                 return
@@ -3482,6 +3597,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
 class DuckHTTPServer(ThreadingHTTPServer):
     # On Windows, SO_REUSEADDR allows binding on top of another process listening on the same port.
     allow_reuse_address = False
+    daemon_threads = True
 
     def server_bind(self) -> None:
         if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -3518,7 +3634,7 @@ def is_port_accepting_connections(port: int, timeout: float = 0.2) -> bool:
 def bind_duck_server(preferred_port: int, skip_ports: set[int] | None = None) -> tuple[DuckHTTPServer, int]:
     """Bind DuckHTTPServer to preferred_port, or fall back to the next free local port."""
     skip = set(skip_ports or ())
-    candidates = [preferred_port] + [
+    candidates = ([preferred_port] if preferred_port not in skip else []) + [
         p for p in range(max(1024, preferred_port + 1), min(65535, preferred_port + 120))
         if p not in skip
     ]

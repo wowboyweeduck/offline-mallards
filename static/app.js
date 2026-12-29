@@ -171,6 +171,8 @@
   }
 
   let currentView = "home";
+  let navRequestId = 0;
+  let ollamaModelsReqId = 0;
 
   function hexToRgb(hex) {
     const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec((hex || "").trim());
@@ -348,14 +350,15 @@
     const exts = getShortcutExts();
     const hasPrefix = (ext) => cleaned.endsWith("." + ext) && cleaned.length > ext.length + 1;
     if (hasPrefix(exts.html) || hasPrefix(exts.wiki)) return true;
-    // watch and read shortcuts require dashes/underscores instead of spaces
-    if ((hasPrefix(exts.watch) || hasPrefix(exts.read)) && !/\s/.test(cleaned)) {
+    // watch, read, and map shortcuts require dashes/underscores instead of spaces
+    if ((hasPrefix(exts.watch) || hasPrefix(exts.read) || hasPrefix(exts.map)) && !/\s/.test(cleaned)) {
       return true;
     }
     return false;
   }
 
   async function runShortcut(raw, pushUrl = true) {
+    const reqId = ++navRequestId;
     const q = (raw || "").trim();
     homeSearchInput.value = q;
     headerSearchInput.value = q;
@@ -376,6 +379,7 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       data = await res.json();
     } catch (err) {
+      if (reqId !== navRequestId) return;
       if (isWikiShortcut) {
         wikiPickerTitle.textContent = `Could not resolve "${q}"`;
         wikiPickerSub.textContent = "Server request failed.";
@@ -388,6 +392,7 @@
       showToast("Request failed. Is Offline Mallards running?");
       return;
     }
+    if (reqId !== navRequestId) return;
 
     if (data.type === "html_redirect" || data.type === "watch_redirect" || data.type === "read_redirect" || data.type === "map_redirect") {
       showToast(`Opening ${data.name}...`);
@@ -628,6 +633,7 @@
   }
 
   async function loadOllamaModels(overrideUrl = null, updateSettingsUi = false) {
+    const reqId = ++ollamaModelsReqId;
     if (updateSettingsUi) {
       ollamaStatusBadge.className = "ollama-status-badge";
       ollamaStatusBadge.textContent = "Checking...";
@@ -636,6 +642,7 @@
     try {
       const res = await fetch(`/api/ollama/models${qs}`);
       const data = await res.json();
+      if (reqId !== ollamaModelsReqId) return;
       ollamaModelsCache = data.models || [];
       if (updateSettingsUi) {
         if (data.running) {
@@ -900,6 +907,8 @@
       showToast("Enable Ollama AI Mode in Settings first.");
       return;
     }
+    navRequestId += 1;
+    const wasInAiView = currentView === "ai";
     setAiModeActive(true);
     if (pushUrl) {
       const params = new URLSearchParams(window.location.search);
@@ -909,7 +918,7 @@
     }
     showView("ai");
     syncAiAvailability();
-    if (!aiConversation.length) {
+    if (!wasInAiView && !aiConversation.length) {
       aiThinkingEnabled = true;
       aiWebSearchEnabled = true;
       aiCurrentModel = appState?.config?.ollama_model || (ollamaModelsCache[0]?.name || "");
@@ -985,6 +994,7 @@
     const errorEl = card.querySelector(".ai-error");
 
     const scrollBottom = () => {
+      if (currentView !== "ai") return;
       window.scrollTo({ top: document.body.scrollHeight, behavior: "auto" });
     };
     scrollBottom();
@@ -1160,8 +1170,8 @@
       }
       if (aiAbortController === controller) {
         aiAbortController = null;
+        setAiStreamingUi(false);
       }
-      setAiStreamingUi(false);
     }
   }
 
@@ -1196,6 +1206,7 @@
   }
 
   async function runRegularSearch(query, pushUrl = true) {
+    const reqId = ++navRequestId;
     const q = (query || "").trim();
     if (!q) {
       if (pushUrl) history.pushState({}, "", "/");
@@ -1218,6 +1229,7 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       data = await res.json();
     } catch (err) {
+      if (reqId !== navRequestId) return;
       resultsMeta.textContent = "Search failed";
       resultsList.innerHTML = `
         <div class="empty-state">
@@ -1226,6 +1238,7 @@
         </div>`;
       return;
     }
+    if (reqId !== navRequestId) return;
 
     const dupLabel = data.duplicate_label || "Show other results with same name";
     resultsMeta.textContent = `${data.total_grouped} result${data.total_grouped === 1 ? "" : "s"} (${data.elapsed_ms} ms)` +
@@ -1305,6 +1318,7 @@
   }
 
   async function openBrowse(pushUrl = true) {
+    const reqId = ++navRequestId;
     if (pushUrl) history.pushState({}, "", "/?view=browse");
     showView("browse");
     let data;
@@ -1313,12 +1327,14 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       data = await res.json();
     } catch (err) {
+      if (reqId !== navRequestId) return;
       browseStats.textContent = "Error loading library";
       const errHtml = `<div class="empty-state">Could not load offline library (${escapeHtml(err.message || err)}).</div>`;
       browseHtmlGrid.innerHTML = errHtml;
       browseZimGrid.innerHTML = errHtml;
       return;
     }
+    if (reqId !== navRequestId) return;
 
     browseStats.textContent = `${data.stats.html_app_count} HTML · ${data.stats.zim_count} Kiwix (${data.stats.zim_total_size})`;
 
@@ -1421,9 +1437,13 @@
       });
       row.addEventListener("drop", (e) => {
         e.preventDefault();
-        if (dragIndex === null || dragIndex === index) return;
+        if (dragIndex === null || dragIndex === index) {
+          dragIndex = null;
+          return;
+        }
         const [moved] = draftSources.splice(dragIndex, 1);
         draftSources.splice(index, 0, moved);
+        dragIndex = null;
         renderDraftSources();
       });
 
@@ -1603,6 +1623,7 @@
 
   headerLogo.addEventListener("click", (e) => {
     e.preventDefault();
+    navRequestId += 1;
     history.pushState({}, "", "/");
     showView("home");
     homeSearchInput.focus();
@@ -1660,6 +1681,7 @@
     aiChatInput.focus();
   });
   aiExitBtn.addEventListener("click", () => {
+    navRequestId += 1;
     setAiModeActive(false);
     history.pushState({}, "", "/");
     showView("home");
@@ -1995,6 +2017,9 @@
   });
 
   window.addEventListener("popstate", () => {
+    if (!viewerOverlay.classList.contains("hidden")) {
+      closeViewer(false);
+    }
     const params = new URLSearchParams(window.location.search);
     if (params.get("q")) {
       setAiModeActive(false);
@@ -2004,6 +2029,7 @@
     } else if (params.get("view") === "ai" && appState?.config?.ollama_enabled) {
       openAiModeWithPrompt("", false);
     } else {
+      navRequestId += 1;
       showView("home");
     }
   });

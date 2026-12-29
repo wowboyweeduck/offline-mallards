@@ -159,8 +159,32 @@ def _run_with_tray(httpd: om_server.ThreadingHTTPServer, url: str, port: int) ->
         try:
             om_server.APP._stop_kiwix()
         finally:
-            httpd.shutdown()
-            server_thread.join(timeout=2.0)
+            if server_thread.is_alive():
+                httpd.shutdown()
+                server_thread.join(timeout=2.0)
+            httpd.server_close()
+
+
+def _run_without_tray(httpd: om_server.ThreadingHTTPServer, url: str, port: int) -> None:
+    stop_event = threading.Event()
+    _write_running_port(port)
+    threading.Thread(target=om_server.APP.start, daemon=True, name="kiwix-startup").start()
+    threading.Thread(
+        target=_open_when_ready,
+        args=(url, stop_event),
+        daemon=True,
+        name="browser-open",
+    ).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        _clear_running_port(port)
+        try:
+            om_server.APP._stop_kiwix()
+        finally:
             httpd.server_close()
 
 
@@ -180,8 +204,7 @@ def main() -> None:
         import pystray  # noqa: F401
         from PIL import Image  # noqa: F401
     except ImportError:
-        httpd.server_close()
-        om_server.main(open_browser=True)
+        _run_without_tray(httpd, url, port)
         return
 
     _run_with_tray(httpd, url, port)

@@ -8,8 +8,9 @@ PORT="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("po
 URL="http://127.0.0.1:${PORT}"
 
 find_pid() {
-  local pid
-  pid="$(pgrep -f "[p]ython[^ ]* .*${SERVER}" | head -n 1 || true)"
+  local pid escaped_server
+  escaped_server="$(printf '%s' "$SERVER" | sed 's/[][\.^$*+?(){}|]/\\&/g')"
+  pid="$(pgrep -f "[p]ython[^ ]* .*${escaped_server}" | head -n 1 || true)"
   if [ -z "$pid" ]; then
     pid="$(pgrep -f "[p]ython[^ ]* server\.py$" | head -n 1 || true)"
   fi

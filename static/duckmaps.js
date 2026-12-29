@@ -193,7 +193,7 @@
 
   async function initTheme() {
     try {
-      const res = await fetch("/api/state");
+      const res = await fetch("/api/config");
       if (res.ok) {
         const data = await res.json();
         applyTheme(data?.config?.theme || "light");
@@ -725,7 +725,7 @@
     editingPinId = id;
     dmPinModalTitle.textContent = id ? "Edit Pin" : "Add Pin";
     dmPinNameInput.value = name;
-    dmPinLatInput.value = Number(lat).toFixed(5);
+    dmPinLatInput.value = Math.max(-85.0511, Math.min(85.0511, Number(lat))).toFixed(5);
     dmPinLonInput.value = Number(lon).toFixed(5);
     dmPinNoteInput.value = note;
     setPinColorUI(color);
@@ -826,6 +826,7 @@
       dragStartY = dragLastY = e.offsetY;
       canvas.classList.add("dragging");
     } else if (activePointers.size === 2) {
+      dragMoved = true;
       const pts = [...activePointers.values()];
       lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
     }
@@ -841,9 +842,10 @@
     }
 
     if (activePointers.size === 2) {
+      dragMoved = true;
       const pts = [...activePointers.values()];
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      if (lastPinchDist > 0) {
+      if (lastPinchDist > 0 && dist > 0) {
         const midX = (pts[0].x + pts[1].x) / 2;
         const midY = (pts[0].y + pts[1].y) / 2;
         zoomAt(midX, midY, Math.log2(dist / lastPinchDist));
@@ -873,6 +875,11 @@
   function endPointer(e) {
     activePointers.delete(e.pointerId);
     if (activePointers.size < 2) lastPinchDist = 0;
+    if (activePointers.size === 1) {
+      const [remaining] = activePointers.values();
+      dragLastX = remaining.x;
+      dragLastY = remaining.y;
+    }
     if (isDragging && activePointers.size === 0) {
       isDragging = false;
       canvas.classList.remove("dragging");
