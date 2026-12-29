@@ -9,8 +9,10 @@ from __future__ import annotations
 import atexit
 import collections
 import concurrent.futures
+import gzip
 import html
 import json
+import math
 import mimetypes
 mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("text/markdown", ".md")
@@ -22,6 +24,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -106,12 +109,22 @@ DEFAULT_KIWIX_DIR = get_default_kiwix_dir()
 DEFAULT_HTML_DIR = str(BASE_DIR / "html_files")
 DEFAULT_VIDS_DIR = str(BASE_DIR / "vids")
 DEFAULT_READS_DIR = str(BASE_DIR / "reads")
+DEFAULT_MAPS_DIR = str(BASE_DIR / "maps")
+MAPS_PINS_PATH = DATA_DIR / "maps_pins.json"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_SHORTCUT_EXTS = {
     "html": "com",
     "wiki": "wiki",
     "watch": "watch",
     "read": "read",
+    "map": "map",
+}
+MAP_TILE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+MAP_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
 }
 SHORTCUT_EXT_RE = re.compile(r"^[a-z0-9]{1,20}$")
 DUCKTUBE_RESOLUTIONS = ("360p", "480p", "720p")
@@ -409,6 +422,7 @@ class DuckSearchApp:
         self.kiwix_running_key: tuple[Any, ...] = ()
         self._kiwix_enabled_paths: list[str] = []
         self._ducktube_folder_map: dict[str, Path] = {}
+        self._maps_registry: dict[str, dict[str, Any]] = {}
         self._has_explicit_ducktube_mode: bool = False
         self.config: dict[str, Any] = self._load_config()
         ensure_data_dir_seeded()
@@ -418,6 +432,7 @@ class DuckSearchApp:
         }
         self.ensure_vids_dirs()
         self.ensure_reads_dir()
+        self.ensure_maps_dir()
         self.sync_sources()
         if auto_start_kiwix:
             self._ensure_kiwix_running(force=True)
@@ -434,6 +449,7 @@ class DuckSearchApp:
             "ducktube_mode": "simple",
             "ducktube_folders": [],
             "reads_dir": DEFAULT_READS_DIR,
+            "maps_dir": DEFAULT_MAPS_DIR,
             "theme": "light",
             "duplicate_label": "Show other results with same name",
             "shortcut_exts": dict(DEFAULT_SHORTCUT_EXTS),
@@ -465,6 +481,12 @@ class DuckSearchApp:
                     "id": "littlereads",
                     "type": "littlereads",
                     "name": "Little Reads",
+                    "enabled": True,
+                },
+                {
+                    "id": "duckmaps",
+                    "type": "duckmaps",
+                    "name": "DuckMaps",
                     "enabled": True,
                 },
             ],
@@ -571,6 +593,522 @@ class DuckSearchApp:
         except OSError as exc:
             print(f"[warn] Could not create Little Reads folder at {reads_dir}: {exc}", file=sys.stderr)
         return reads_dir
+
+    def ensure_maps_dir(self) -> Path:
+        maps_dir = resolve_dir(self.config.get("maps_dir", DEFAULT_MAPS_DIR))
+        try:
+            maps_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"[warn] Could not create DuckMaps folder at {maps_dir}: {exc}", file=sys.stderr)
+        return maps_dir
+
+    @staticmethod
+    def _tile_to_lon_lat(z: int, x: float, y: float) -> tuple[float, float]:
+        n = float(1 << max(0, min(z, 22)))
+        lon = (x / n) * 360.0 - 180.0
+        lat_rad = math.atan(math.sinh(math.pi * (1.0 - 2.0 * y / n)))
+        lat = math.degrees(lat_rad)
+        return lon, lat
+
+    def _inspect_mbtiles(self, path: Path) -> dict[str, Any] | None:
+        meta: dict[str, str] = {}
+        tile_count = 0
+        min_z: int | None = None
+        max_z: int | None = None
+        detected_format = ""
+        try:
+            uri = f"file:{urllib.parse.quote(str(path.resolve()))}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=3.0)
+            try:
+                cur = conn.cursor()
+                tables = {
+                    row[0].lower()
+                    for row in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+                if "tiles" not in tables:
+                    return None
+                if "metadata" in tables:
+                    for name, value in cur.execute("SELECT name, value FROM metadata").fetchall():
+                        if isinstance(name, str) and value is not None:
+                            meta[name.strip().lower()] = str(value).strip()
+                row = cur.execute(
+                    "SELECT COUNT(*), MIN(zoom_level), MAX(zoom_level) FROM tiles"
+                ).fetchone()
+                if row:
+                    tile_count = int(row[0] or 0)
+                    if row[1] is not None:
+                        min_z = int(row[1])
+                    if row[2] is not None:
+                        max_z = int(row[2])
+                if not meta.get("format"):
+                    sample = cur.execute("SELECT tile_data FROM tiles LIMIT 1").fetchone()
+                    if sample and sample[0]:
+                        head = bytes(sample[0][:8])
+                        if head.startswith(b"\x89PNG"):
+                            detected_format = "png"
+                        elif head.startswith(b"\xff\xd8\xff"):
+                            detected_format = "jpg"
+                        elif head.startswith(b"RIFF") and bytes(sample[0][8:12]) == b"WEBP":
+                            detected_format = "webp"
+                        elif head.startswith(b"\x1f\x8b"):
+                            detected_format = "pbf"
+            finally:
+                conn.close()
+        except Exception as exc:
+            print(f"[warn] Could not inspect MBTiles {path}: {exc}", file=sys.stderr)
+            return None
+
+        fmt = (meta.get("format") or detected_format or "png").lower()
+        if fmt == "jpeg":
+            fmt = "jpg"
+        is_vector = fmt in ("pbf", "mvt")
+
+        if min_z is None and meta.get("minzoom"):
+            try:
+                min_z = int(float(meta["minzoom"]))
+            except ValueError:
+                pass
+        if max_z is None and meta.get("maxzoom"):
+            try:
+                max_z = int(float(meta["maxzoom"]))
+            except ValueError:
+                pass
+        min_z = 0 if min_z is None else max(0, min(22, min_z))
+        max_z = 18 if max_z is None else max(min_z, min(22, max_z))
+
+        bounds: list[float] | None = None
+        if meta.get("bounds"):
+            parts = [p.strip() for p in meta["bounds"].split(",")]
+            if len(parts) == 4:
+                try:
+                    bounds = [float(p) for p in parts]
+                except ValueError:
+                    bounds = None
+
+        center: list[float] | None = None
+        if meta.get("center"):
+            parts = [p.strip() for p in meta["center"].split(",")]
+            if len(parts) >= 2:
+                try:
+                    lon = float(parts[0])
+                    lat = float(parts[1])
+                    z = float(parts[2]) if len(parts) >= 3 else float(min(max(min_z, 2), max_z))
+                    center = [lat, lon, z]
+                except ValueError:
+                    center = None
+        if center is None and bounds is not None:
+            center = [(bounds[1] + bounds[3]) / 2.0, (bounds[0] + bounds[2]) / 2.0, float(min_z)]
+
+        try:
+            st = path.stat()
+            size = st.st_size
+            mtime = st.st_mtime
+        except OSError:
+            size = 0
+            mtime = 0.0
+
+        title = meta.get("name") or humanize_name(path.stem)
+        return {
+            "kind": "mbtiles",
+            "title": title,
+            "description": meta.get("description", ""),
+            "attribution": meta.get("attribution", ""),
+            "format": fmt,
+            "is_vector": is_vector,
+            "scheme": "tms",
+            "minzoom": min_z,
+            "maxzoom": max_z,
+            "bounds": bounds,
+            "center": center,
+            "tile_count": tile_count,
+            "size": size,
+            "size_label": format_bytes(size),
+            "mtime": mtime,
+            "path": path,
+        }
+
+    def _inspect_tile_folder(self, folder: Path) -> dict[str, Any] | None:
+        zoom_dirs: list[tuple[int, Path]] = []
+        try:
+            for entry in folder.iterdir():
+                if entry.is_dir() and entry.name.isdigit():
+                    z = int(entry.name)
+                    if 0 <= z <= 22:
+                        zoom_dirs.append((z, entry))
+        except OSError:
+            return None
+        if not zoom_dirs:
+            return None
+
+        zoom_dirs.sort(key=lambda t: t[0])
+        min_z = zoom_dirs[0][0]
+        max_z = zoom_dirs[-1][0]
+        tile_count = 0
+        total_bytes = 0
+        detected_format = ""
+        sample_z = min_z
+        min_x = max_x = min_y = max_y = None
+        has_tiles = False
+        newest_mtime = 0.0
+
+        for z, zdir in zoom_dirs:
+            try:
+                x_entries = [p for p in zdir.iterdir() if p.is_dir() and p.name.isdigit()]
+            except OSError:
+                continue
+            for xdir in x_entries:
+                x_val = int(xdir.name)
+                try:
+                    for f in xdir.iterdir():
+                        if not f.is_file():
+                            continue
+                        ext = f.suffix.lower()
+                        if ext not in MAP_TILE_EXTS or not f.stem.isdigit():
+                            continue
+                        y_val = int(f.stem)
+                        has_tiles = True
+                        tile_count += 1
+                        if not detected_format:
+                            detected_format = ext.lstrip(".").replace("jpeg", "jpg")
+                        try:
+                            st = f.stat()
+                            total_bytes += st.st_size
+                            if st.st_mtime > newest_mtime:
+                                newest_mtime = st.st_mtime
+                        except OSError:
+                            pass
+                        if z == sample_z:
+                            min_x = x_val if min_x is None else min(min_x, x_val)
+                            max_x = x_val if max_x is None else max(max_x, x_val)
+                            min_y = y_val if min_y is None else min(min_y, y_val)
+                            max_y = y_val if max_y is None else max(max_y, y_val)
+                except OSError:
+                    continue
+
+        if not has_tiles:
+            return None
+
+        bounds: list[float] | None = None
+        center: list[float] | None = None
+        if min_x is not None and max_x is not None and min_y is not None and max_y is not None:
+            west, north = self._tile_to_lon_lat(sample_z, min_x, min_y)
+            east, south = self._tile_to_lon_lat(sample_z, max_x + 1, max_y + 1)
+            bounds = [west, south, east, north]
+            center = [(north + south) / 2.0, (west + east) / 2.0, float(sample_z)]
+
+        return {
+            "kind": "tiles_dir",
+            "title": humanize_name(folder.name),
+            "description": "Local XYZ tile folder",
+            "attribution": "",
+            "format": detected_format or "png",
+            "is_vector": False,
+            "scheme": "xyz",
+            "minzoom": min_z,
+            "maxzoom": max_z,
+            "bounds": bounds,
+            "center": center,
+            "tile_count": tile_count,
+            "size": total_bytes,
+            "size_label": format_bytes(total_bytes),
+            "mtime": newest_mtime,
+            "path": folder,
+        }
+
+    def discover_maps(self, query: str = "") -> dict[str, Any]:
+        maps_dir = self.ensure_maps_dir()
+        discovered: list[dict[str, Any]] = []
+        registry: dict[str, dict[str, Any]] = {}
+        used_ids: set[str] = set()
+        total_bytes = 0
+
+        def _alloc_id(rel_str: str) -> str:
+            base = re.sub(r"[^a-z0-9]+", "-", rel_str.lower()).strip("-") or "map"
+            cand = base
+            num = 2
+            while cand in used_ids:
+                cand = f"{base}-{num}"
+                num += 1
+            used_ids.add(cand)
+            return cand
+
+        try:
+            for root, dirs, files in os.walk(maps_dir):
+                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                root_path = Path(root)
+
+                # Discover .mbtiles files
+                for fname in sorted(files, key=str.lower):
+                    if fname.startswith("."):
+                        continue
+                    fpath = root_path / fname
+                    if fpath.suffix.lower() == ".mbtiles":
+                        info = self._inspect_mbtiles(fpath)
+                        if info is None:
+                            continue
+                        rel = fpath.relative_to(maps_dir).as_posix()
+                        map_id = _alloc_id(rel)
+                        registry[map_id] = info
+                        total_bytes += info["size"]
+                        discovered.append(
+                            {
+                                "id": map_id,
+                                "title": info["title"],
+                                "filename": fpath.name,
+                                "rel_path": rel,
+                                "kind": info["kind"],
+                                "type_label": "MBTILES",
+                                "format": info["format"],
+                                "is_vector": info["is_vector"],
+                                "description": info["description"],
+                                "attribution": info["attribution"],
+                                "minzoom": info["minzoom"],
+                                "maxzoom": info["maxzoom"],
+                                "bounds": info["bounds"],
+                                "center": info["center"],
+                                "tile_count": info["tile_count"],
+                                "size": info["size"],
+                                "size_label": info["size_label"],
+                                "mtime": info["mtime"],
+                                "tile_url": f"/api/maps/tile/{urllib.parse.quote(map_id)}/{{z}}/{{x}}/{{y}}",
+                            }
+                        )
+
+                # Discover {z}/{x}/{y}.ext tile folders without descending into zoom directories
+                pruned_dirs: list[str] = []
+                for dname in dirs:
+                    dpath = root_path / dname
+                    info = self._inspect_tile_folder(dpath)
+                    if info is not None:
+                        rel = dpath.relative_to(maps_dir).as_posix()
+                        map_id = _alloc_id(rel)
+                        registry[map_id] = info
+                        total_bytes += info["size"]
+                        discovered.append(
+                            {
+                                "id": map_id,
+                                "title": info["title"],
+                                "filename": dname,
+                                "rel_path": rel,
+                                "kind": info["kind"],
+                                "type_label": "TILES",
+                                "format": info["format"],
+                                "is_vector": False,
+                                "description": info["description"],
+                                "attribution": info["attribution"],
+                                "minzoom": info["minzoom"],
+                                "maxzoom": info["maxzoom"],
+                                "bounds": info["bounds"],
+                                "center": info["center"],
+                                "tile_count": info["tile_count"],
+                                "size": info["size"],
+                                "size_label": info["size_label"],
+                                "mtime": info["mtime"],
+                                "tile_url": f"/api/maps/tile/{urllib.parse.quote(map_id)}/{{z}}/{{x}}/{{y}}",
+                            }
+                        )
+                    else:
+                        pruned_dirs.append(dname)
+                dirs[:] = pruned_dirs
+        except OSError:
+            pass
+
+        with self.lock:
+            self._maps_registry = registry
+
+        discovered.sort(key=lambda m: (0 if not m["is_vector"] else 1, -m["mtime"], m["title"].lower()))
+        total_maps = len(discovered)
+
+        q_norm = normalize_title(query)
+        if q_norm:
+            q_words = q_norm.split()
+            discovered = [
+                m
+                for m in discovered
+                if all(
+                    w in f"{normalize_title(m['title'])} {m['filename'].lower()} {m['format']} {normalize_title(m['description'])}"
+                    for w in q_words
+                )
+            ]
+
+        return {
+            "maps_dir": str(maps_dir),
+            "maps": discovered,
+            "storage": {
+                "total_bytes": total_bytes,
+                "total_size_label": format_bytes(total_bytes),
+                "total_maps": total_maps,
+            },
+        }
+
+    def get_map_tile(self, map_id: str, z: int, x: int, y: int) -> tuple[bytes, str] | None:
+        if z < 0 or z > 22 or x < 0 or y < 0:
+            return None
+        max_coord = 1 << z
+        if x >= max_coord or y >= max_coord:
+            return None
+
+        with self.lock:
+            entry = self._maps_registry.get(map_id)
+        if entry is None:
+            self.discover_maps()
+            with self.lock:
+                entry = self._maps_registry.get(map_id)
+        if entry is None:
+            return None
+
+        path: Path = entry["path"]
+        if entry["kind"] == "mbtiles":
+            tms_y = (1 << z) - 1 - y
+            try:
+                uri = f"file:{urllib.parse.quote(str(path.resolve()))}?mode=ro"
+                conn = sqlite3.connect(uri, uri=True, timeout=3.0)
+                try:
+                    row = conn.execute(
+                        "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=? LIMIT 1",
+                        (z, x, tms_y),
+                    ).fetchone()
+                finally:
+                    conn.close()
+            except Exception:
+                return None
+            if not row or not row[0]:
+                return None
+            raw = bytes(row[0])
+            fmt = entry.get("format", "png")
+            if raw.startswith(b"\x1f\x8b") and fmt in ("png", "jpg", "webp"):
+                try:
+                    raw = gzip.decompress(raw)
+                except OSError:
+                    pass
+            if raw.startswith(b"\x89PNG"):
+                ctype = "image/png"
+            elif raw.startswith(b"\xff\xd8\xff"):
+                ctype = "image/jpeg"
+            elif raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+                ctype = "image/webp"
+            elif fmt in ("pbf", "mvt"):
+                ctype = "application/x-protobuf"
+            else:
+                ctype = MAP_MIME_BY_EXT.get("." + fmt, "application/octet-stream")
+            return raw, ctype
+
+        # XYZ tile folder
+        try:
+            tile_base = path.resolve()
+        except OSError:
+            return None
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            candidate = (tile_base / str(z) / str(x) / f"{y}{ext}").resolve()
+            if tile_base not in candidate.parents:
+                return None
+            if candidate.is_file():
+                try:
+                    return candidate.read_bytes(), MAP_MIME_BY_EXT[ext]
+                except OSError:
+                    return None
+        return None
+
+    def load_map_pins(self) -> list[dict[str, Any]]:
+        with self.lock:
+            if not MAPS_PINS_PATH.exists():
+                return []
+            try:
+                data = json.loads(MAPS_PINS_PATH.read_text(encoding="utf-8-sig"))
+                if isinstance(data, list):
+                    return [p for p in data if isinstance(p, dict) and p.get("id")]
+            except Exception:
+                pass
+            return []
+
+    def _save_map_pins(self, pins: list[dict[str, Any]]) -> None:
+        try:
+            MAPS_PINS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            MAPS_PINS_PATH.write_text(json.dumps(pins, indent=2), encoding="utf-8")
+        except OSError as exc:
+            print(f"[warn] Could not save map pins: {exc}", file=sys.stderr)
+
+    def upsert_map_pin(self, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name") or "").strip()[:120]
+        if not name:
+            raise ValueError("Pin name is required.")
+        try:
+            lat = float(payload["lat"])
+            lon = float(payload["lon"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("Valid latitude and longitude are required.")
+        lat = max(-85.0511, min(85.0511, lat))
+        lon = max(-180.0, min(180.0, lon))
+        note = str(payload.get("note") or "").strip()[:500]
+        color = str(payload.get("color") or "#2563eb").strip()
+        if not re.match(r"^#[0-9a-fA-F]{6}$", color):
+            color = "#2563eb"
+        zoom_raw = payload.get("zoom")
+        zoom = None
+        if zoom_raw is not None:
+            try:
+                zoom = max(0.0, min(22.0, float(zoom_raw)))
+            except (TypeError, ValueError):
+                zoom = None
+        pin_id = str(payload.get("id") or "").strip()
+        now = time.time()
+
+        with self.lock:
+            pins = []
+            if MAPS_PINS_PATH.exists():
+                try:
+                    loaded = json.loads(MAPS_PINS_PATH.read_text(encoding="utf-8-sig"))
+                    if isinstance(loaded, list):
+                        pins = [p for p in loaded if isinstance(p, dict) and p.get("id")]
+                except Exception:
+                    pins = []
+            if pin_id:
+                for p in pins:
+                    if p.get("id") == pin_id:
+                        p.update(
+                            {
+                                "name": name,
+                                "note": note,
+                                "lat": lat,
+                                "lon": lon,
+                                "color": color,
+                                "zoom": zoom,
+                                "updated_at": now,
+                            }
+                        )
+                        self._save_map_pins(pins)
+                        return p
+            pin_id = f"pin-{hashlib.sha1(f'{name}:{lat}:{lon}:{now}'.encode('utf-8')).hexdigest()[:10]}"
+            new_pin = {
+                "id": pin_id,
+                "name": name,
+                "note": note,
+                "lat": lat,
+                "lon": lon,
+                "color": color,
+                "zoom": zoom,
+                "created_at": now,
+                "updated_at": now,
+            }
+            pins.insert(0, new_pin)
+            self._save_map_pins(pins)
+            return new_pin
+
+    def delete_map_pin(self, pin_id: str) -> bool:
+        with self.lock:
+            if not MAPS_PINS_PATH.exists():
+                return False
+            try:
+                loaded = json.loads(MAPS_PINS_PATH.read_text(encoding="utf-8-sig"))
+                if not isinstance(loaded, list):
+                    return False
+            except Exception:
+                return False
+            new_pins = [p for p in loaded if isinstance(p, dict) and p.get("id") != pin_id]
+            if len(new_pins) == len(loaded):
+                return False
+            self._save_map_pins(new_pins)
+            return True
 
     def _classify_read(self, suffix: str) -> tuple[str, str]:
         ext = suffix.lower()
@@ -1026,6 +1564,16 @@ class DuckSearchApp:
                         }
                     )
                     seen_ids.add(sid)
+                elif sid == "duckmaps" and src.get("type") == "duckmaps":
+                    new_sources.append(
+                        {
+                            "id": "duckmaps",
+                            "type": "duckmaps",
+                            "name": "DuckMaps",
+                            "enabled": bool(src.get("enabled", True)),
+                        }
+                    )
+                    seen_ids.add(sid)
                 elif src.get("type") == "zim":
                     fname = src.get("filename") or sid
                     if fname in zim_map and fname not in seen_ids:
@@ -1066,6 +1614,15 @@ class DuckSearchApp:
                         "id": "littlereads",
                         "type": "littlereads",
                         "name": "Little Reads",
+                        "enabled": True,
+                    }
+                )
+            if "duckmaps" not in seen_ids:
+                new_sources.append(
+                    {
+                        "id": "duckmaps",
+                        "type": "duckmaps",
+                        "name": "DuckMaps",
                         "enabled": True,
                     }
                 )
@@ -1350,6 +1907,7 @@ class DuckSearchApp:
                     "ducktube_mode": self.get_ducktube_mode(),
                     "ducktube_folders": self.get_ducktube_folders(),
                     "reads_dir": self.config.get("reads_dir", DEFAULT_READS_DIR),
+                    "maps_dir": self.config.get("maps_dir", DEFAULT_MAPS_DIR),
                     "theme": self.config.get("theme", "light"),
                     "duplicate_label": self.config.get("duplicate_label", "Show other results with same name"),
                     "shortcut_exts": self.get_shortcut_exts(),
@@ -1411,8 +1969,9 @@ class DuckSearchApp:
                 "html_dir": DEFAULT_HTML_DIR,
                 "vids_dir": DEFAULT_VIDS_DIR,
                 "reads_dir": DEFAULT_READS_DIR,
+                "maps_dir": DEFAULT_MAPS_DIR,
             }
-            for key in ("kiwix_dir", "html_dir", "vids_dir", "reads_dir", "theme", "duplicate_label"):
+            for key in ("kiwix_dir", "html_dir", "vids_dir", "reads_dir", "maps_dir", "theme", "duplicate_label"):
                 if key in payload and isinstance(payload[key], str):
                     val = payload[key].strip()
                     if key == "theme" and val not in ("light", "dark"):
@@ -1448,6 +2007,10 @@ class DuckSearchApp:
                 }
             if "reads_dir" in payload:
                 self.ensure_reads_dir()
+            if "maps_dir" in payload:
+                self.ensure_maps_dir()
+                with self.lock:
+                    self._maps_registry = {}
 
             if "shortcut_exts" in payload and isinstance(payload["shortcut_exts"], dict):
                 current_exts = self.get_shortcut_exts()
@@ -1457,6 +2020,7 @@ class DuckSearchApp:
                     "wiki": "Kiwix",
                     "watch": "DuckTube",
                     "read": "Little Reads",
+                    "map": "DuckMaps",
                 }
                 for key in DEFAULT_SHORTCUT_EXTS:
                     if key in payload["shortcut_exts"]:
@@ -1545,6 +2109,15 @@ class DuckSearchApp:
                                 "id": "littlereads",
                                 "type": "littlereads",
                                 "name": "Little Reads",
+                                "enabled": bool(s.get("enabled", True)),
+                            }
+                        )
+                    elif stype == "duckmaps" and sid == "duckmaps":
+                        cleaned.append(
+                            {
+                                "id": "duckmaps",
+                                "type": "duckmaps",
+                                "name": "DuckMaps",
                                 "enabled": bool(s.get("enabled", True)),
                             }
                         )
@@ -1731,6 +2304,54 @@ class DuckSearchApp:
             )
         return results
 
+    def _search_duckmaps(self, query: str, priority: int) -> list[dict[str, Any]]:
+        q_norm = normalize_title(query)
+        if not q_norm:
+            return []
+        q_words = q_norm.split()
+        results: list[dict[str, Any]] = []
+        data = self.discover_maps(query)
+        for m in data.get("maps", []):
+            title_norm = normalize_title(m["title"])
+            extra = f"{m['type_label']} {m['format']} {m['description']}"
+            score = self._match_score(q_norm, title_norm, extra)
+            results.append(
+                {
+                    "title": m["title"],
+                    "norm_title": title_norm,
+                    "url": "/maps?m=" + urllib.parse.quote(m["id"]),
+                    "snippet": f"DuckMaps {m['type_label']} ({m['format'].upper()}) · z{m['minzoom']}-{m['maxzoom']} · {m['size_label']}",
+                    "source_id": "duckmaps",
+                    "source_type": "duckmaps",
+                    "source_name": "DuckMaps",
+                    "display_path": f"maps/{m['rel_path']}",
+                    "priority": priority,
+                    "match_score": score,
+                }
+            )
+        for pin in self.load_map_pins():
+            pname = str(pin.get("name") or "")
+            pnote = str(pin.get("note") or "")
+            hay = f"{normalize_title(pname)} {normalize_title(pnote)}"
+            if all(w in hay for w in q_words):
+                title_norm = normalize_title(pname)
+                score = self._match_score(q_norm, title_norm, pnote)
+                results.append(
+                    {
+                        "title": pname,
+                        "norm_title": title_norm,
+                        "url": "/maps?pin=" + urllib.parse.quote(str(pin["id"])),
+                        "snippet": f"DuckMaps Pin · {pin['lat']:.4f}, {pin['lon']:.4f}" + (f" · {pnote[:80]}" if pnote else ""),
+                        "source_id": "duckmaps",
+                        "source_type": "duckmaps",
+                        "source_name": "DuckMaps",
+                        "display_path": "maps/pins",
+                        "priority": priority,
+                        "match_score": score,
+                    }
+                )
+        return results
+
     def _search_single_zim(
         self,
         src: dict[str, Any],
@@ -1808,6 +2429,7 @@ class DuckSearchApp:
         wiki_suffix = "." + exts["wiki"]
         watch_suffix = "." + exts["watch"]
         read_suffix = "." + exts["read"]
+        map_suffix = "." + exts["map"]
 
         if low.endswith(html_suffix):
             name = stripped[: -len(html_suffix)].strip()
@@ -1829,6 +2451,14 @@ class DuckSearchApp:
                     "name": "Little Reads",
                     "folder": "littlereads",
                     "url": "/littlereads",
+                }
+            if norm in ("duckmaps", "duck maps", "duck map", "maps"):
+                return {
+                    "type": "html_redirect",
+                    "raw": cleaned,
+                    "name": "DuckMaps",
+                    "folder": "duckmaps",
+                    "url": "/maps",
                 }
             for app in self.discover_html_apps():
                 if (
@@ -1899,6 +2529,40 @@ class DuckSearchApp:
                 "term": re.sub(r"[_\-]+", " ", name).strip() or name,
             }
 
+        if low.endswith(map_suffix):
+            name = stripped[: -len(map_suffix)].strip()
+            if not name or re.search(r"\s", name):
+                return {"type": "search", "raw": cleaned}
+            norm = normalize_title(name)
+            for m in self.discover_maps().get("maps", []):
+                stem = Path(m["filename"]).stem
+                if (
+                    m["id"].lower() == name.lower()
+                    or stem.lower() == name.lower()
+                    or normalize_title(m["title"]) == norm
+                    or normalize_title(stem) == norm
+                ):
+                    return {
+                        "type": "map_redirect",
+                        "raw": cleaned,
+                        "name": m["title"],
+                        "url": "/maps?m=" + urllib.parse.quote(m["id"]),
+                    }
+            for pin in self.load_map_pins():
+                pname = str(pin.get("name") or "")
+                if normalize_title(pname) == norm:
+                    return {
+                        "type": "map_redirect",
+                        "raw": cleaned,
+                        "name": pname,
+                        "url": "/maps?pin=" + urllib.parse.quote(str(pin["id"])),
+                    }
+            return {
+                "type": "map_not_found",
+                "raw": cleaned,
+                "term": re.sub(r"[_\-]+", " ", name).strip() or name,
+            }
+
         if low.endswith(wiki_suffix):
             term_raw = stripped[: -len(wiki_suffix)].strip()
             if not term_raw:
@@ -1964,6 +2628,8 @@ class DuckSearchApp:
                     futures.append(pool.submit(self._search_ducktube, query, priority))
                 elif stype == "littlereads":
                     futures.append(pool.submit(self._search_littlereads, query, priority))
+                elif stype == "duckmaps":
+                    futures.append(pool.submit(self._search_duckmaps, query, priority))
                 elif stype == "zim":
                     futures.append(pool.submit(self._search_single_zim, src, query, priority, kiwix_errors))
             for fut in concurrent.futures.as_completed(futures):
@@ -2344,6 +3010,49 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             q = qs.get("q", [""])[0]
             self._send_json(APP.discover_reads(q))
             return
+        if path == "/maps" or path == "/maps/":
+            self._serve_file(STATIC_DIR, "duckmaps.html")
+            return
+        if path == "/api/maps":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = qs.get("q", [""])[0]
+            self._send_json(APP.discover_maps(q))
+            return
+        if path == "/api/maps/pins":
+            self._send_json({"pins": APP.load_map_pins()})
+            return
+        if path.startswith("/api/maps/tile/"):
+            rest = path[len("/api/maps/tile/") :]
+            parts = rest.split("/")
+            if len(parts) != 4:
+                self.send_error(404, "Invalid tile path")
+                return
+            map_id = urllib.parse.unquote(parts[0])
+            try:
+                z = int(parts[1])
+                x = int(parts[2])
+                y_str = parts[3].split(".", 1)[0]
+                y = int(y_str)
+            except ValueError:
+                self.send_error(400, "Invalid tile coordinates")
+                return
+            tile = APP.get_map_tile(map_id, z, x, y)
+            if tile is None:
+                self.send_response(204)
+                self.send_header("Cache-Control", "public, max-age=300")
+                self.end_headers()
+                return
+            data, ctype = tile
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            return
         if path.startswith("/media/"):
             rel = urllib.parse.unquote(path[len("/media/") :])
             parts = rel.split("/", 1)
@@ -2512,6 +3221,27 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"path": "", "cancelled": True})
                 return
             self._send_json({"path": str(Path(selected)), "cancelled": False})
+            return
+
+        if parsed.path == "/api/maps/pins":
+            length = self._read_content_length()
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "Invalid JSON"}, status=400)
+                return
+            if not isinstance(payload, dict):
+                self._send_json({"error": "JSON body must be an object"}, status=400)
+                return
+            try:
+                pin = APP.upsert_map_pin(payload)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=400)
+                return
+            self._send_json({"pin": pin, "pins": APP.load_map_pins()})
             return
 
         if parsed.path == "/api/ai/chat":
@@ -2729,6 +3459,21 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                 return
             state = APP.clear_home_wallpaper()
             self._send_json(state)
+            return
+
+        if parsed.path.startswith("/api/maps/pins/"):
+            if self._is_blocked_html_referer():
+                self._send_json({"error": "Forbidden from local HTML app."}, status=403)
+                return
+            pin_id = urllib.parse.unquote(parsed.path[len("/api/maps/pins/") :])
+            if not pin_id:
+                self._send_json({"error": "Pin ID is required."}, status=400)
+                return
+            deleted = APP.delete_map_pin(pin_id)
+            if not deleted:
+                self._send_json({"error": "Pin not found."}, status=404)
+                return
+            self._send_json({"deleted": True, "pins": APP.load_map_pins()})
             return
 
         self.send_error(404, "Not found")

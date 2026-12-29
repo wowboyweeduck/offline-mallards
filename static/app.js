@@ -71,6 +71,7 @@
   const htmlDirInput = $("htmlDirInput");
   const vidsDirInput = $("vidsDirInput");
   const readsDirInput = $("readsDirInput");
+  const mapsDirInput = $("mapsDirInput");
   const dtModeSimpleBtn = $("dtModeSimpleBtn");
   const dtModeAdvancedBtn = $("dtModeAdvancedBtn");
   const dtSimplePanel = $("dtSimplePanel");
@@ -84,8 +85,9 @@
   const extWikiInput = $("extWikiInput");
   const extWatchInput = $("extWatchInput");
   const extReadInput = $("extReadInput");
+  const extMapInput = $("extMapInput");
   const resetExtsBtn = $("resetExtsBtn");
-  const DEFAULT_EXTS = { html: "com", wiki: "wiki", watch: "watch", read: "read" };
+  const DEFAULT_EXTS = { html: "com", wiki: "wiki", watch: "watch", read: "read", map: "map" };
   const EXT_RE = /^[a-z0-9]{1,20}$/;
 
   function getShortcutExts() {
@@ -95,6 +97,7 @@
       wiki: EXT_RE.test(raw.wiki || "") ? raw.wiki : DEFAULT_EXTS.wiki,
       watch: EXT_RE.test(raw.watch || "") ? raw.watch : DEFAULT_EXTS.watch,
       read: EXT_RE.test(raw.read || "") ? raw.read : DEFAULT_EXTS.read,
+      map: EXT_RE.test(raw.map || "") ? raw.map : DEFAULT_EXTS.map,
     };
   }
 
@@ -386,7 +389,7 @@
       return;
     }
 
-    if (data.type === "html_redirect" || data.type === "watch_redirect" || data.type === "read_redirect") {
+    if (data.type === "html_redirect" || data.type === "watch_redirect" || data.type === "read_redirect" || data.type === "map_redirect") {
       showToast(`Opening ${data.name}...`);
       openInViewer(data.url, data.raw);
       return;
@@ -414,6 +417,20 @@
         <div class="empty-state">
           <p>No Little Reads file matched <strong>${escapeHtml(data.raw)}</strong>.</p>
           <p style="margin-top:8px;font-size:0.86rem;">Put a PDF or document inside <code>reads/</code> (use <code>-</code> or <code>_</code> instead of spaces with <code>.${escapeHtml(rExt)}</code>).</p>
+          <button type="button" id="fallbackSearchBtn" class="secondary-btn" style="margin-top:14px;">Search for "${escapeHtml(data.term)}" instead</button>
+        </div>`;
+      $("fallbackSearchBtn").addEventListener("click", () => runRegularSearch(data.term, true));
+      return;
+    }
+
+    if (data.type === "map_not_found") {
+      const mExt = getShortcutExts().map;
+      showView("results");
+      resultsMeta.textContent = `Shortcut: ${data.raw}`;
+      resultsList.innerHTML = `
+        <div class="empty-state">
+          <p>No DuckMaps map or pin matched <strong>${escapeHtml(data.raw)}</strong>.</p>
+          <p style="margin-top:8px;font-size:0.86rem;">Put an <code>.mbtiles</code> file or tile folder inside <code>maps/</code> (use <code>-</code> or <code>_</code> instead of spaces with <code>.${escapeHtml(mExt)}</code>).</p>
           <button type="button" id="fallbackSearchBtn" class="secondary-btn" style="margin-top:14px;">Search for "${escapeHtml(data.term)}" instead</button>
         </div>`;
       $("fallbackSearchBtn").addEventListener("click", () => runRegularSearch(data.term, true));
@@ -1347,14 +1364,18 @@
           ? `Offline videos (.${exts.watch} · underscores/dashes → spaces)`
           : src.type === "littlereads"
             ? `Offline PDFs & docs (.${exts.read} · underscores/dashes → spaces)`
-            : `${src.filename || src.id}${src.size_label ? " · " + src.size_label : ""}`;
+            : src.type === "duckmaps"
+              ? `Offline maps & pins (.${exts.map} · MBTiles or tile folders)`
+              : `${src.filename || src.id}${src.size_label ? " · " + src.size_label : ""}`;
       const icon = src.type === "html"
         ? "📄 "
         : src.type === "ducktube"
           ? "▶ "
           : src.type === "littlereads"
             ? "📖 "
-            : "📚 ";
+            : src.type === "duckmaps"
+              ? "🗺️ "
+              : "📚 ";
 
       row.innerHTML = `
         <span class="source-rank">#${index + 1}</span>
@@ -1420,6 +1441,7 @@
     htmlDirInput.value = appState.config.html_dir;
     vidsDirInput.value = appState.config.vids_dir || "";
     if (readsDirInput) readsDirInput.value = appState.config.reads_dir || "";
+    if (mapsDirInput) mapsDirInput.value = appState.config.maps_dir || "";
     draftDuckTubeMode = appState.config.ducktube_mode === "advanced" ? "advanced" : "simple";
     draftDuckTubeFolders = Array.isArray(appState.config.ducktube_folders)
       ? appState.config.ducktube_folders.map((f) => ({ label: f.label || "", path: f.path || "" }))
@@ -1431,6 +1453,7 @@
     if (extWikiInput) extWikiInput.value = exts.wiki;
     if (extWatchInput) extWatchInput.value = exts.watch;
     if (extReadInput) extReadInput.value = exts.read;
+    if (extMapInput) extMapInput.value = exts.map;
     const dim = Number(appState.config.home_wallpaper_dim ?? 35);
     wallpaperDimInput.value = String(dim);
     wallpaperDimValue.textContent = `${dim}%`;
@@ -1480,8 +1503,9 @@
         wiki: cleanExt(extWikiInput, DEFAULT_EXTS.wiki),
         watch: cleanExt(extWatchInput, DEFAULT_EXTS.watch),
         read: cleanExt(extReadInput, DEFAULT_EXTS.read),
+        map: cleanExt(extMapInput, DEFAULT_EXTS.map),
       };
-      const extLabels = { html: "Local HTML", wiki: "Kiwix", watch: "DuckTube", read: "Little Reads" };
+      const extLabels = { html: "Local HTML", wiki: "Kiwix", watch: "DuckTube", read: "Little Reads", map: "DuckMaps" };
       const seenExts = {};
       for (const [k, v] of Object.entries(shortcutExts)) {
         if (!EXT_RE.test(v)) {
@@ -1512,6 +1536,7 @@
         ducktube_mode: draftDuckTubeMode,
         ducktube_folders: cleanedDtFolders,
         reads_dir: readsDirInput ? readsDirInput.value.trim() : "",
+        maps_dir: mapsDirInput ? mapsDirInput.value.trim() : "",
         duplicate_label: duplicateLabelInput.value.trim(),
         shortcut_exts: shortcutExts,
         home_wallpaper_dim: Number(wallpaperDimInput.value),
@@ -1789,6 +1814,7 @@
       if (extWikiInput) extWikiInput.value = DEFAULT_EXTS.wiki;
       if (extWatchInput) extWatchInput.value = DEFAULT_EXTS.watch;
       if (extReadInput) extReadInput.value = DEFAULT_EXTS.read;
+      if (extMapInput) extMapInput.value = DEFAULT_EXTS.map;
       showToast("Reset shortcut extensions to defaults (click Save Settings to apply).");
     });
   }

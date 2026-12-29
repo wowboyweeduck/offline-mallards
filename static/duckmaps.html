@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DuckMaps — Offline Mallards</title>
+  <link rel="stylesheet" href="/static/duckmaps.css">
+</head>
+<body>
+  <header class="dm-topbar">
+    <div class="dm-left">
+      <a href="/" class="dm-home-link" title="Back to Offline Mallards">← 🦆</a>
+      <a href="/maps" id="dmBrand" class="dm-brand">
+        <span class="dm-badge">🗺️</span>
+        <span class="dm-brand-text">DuckMaps</span>
+      </a>
+    </div>
+
+    <form id="dmSearchForm" class="dm-search-form" autocomplete="off">
+      <input id="dmSearchInput" type="search" placeholder="Search maps, pins, or jump to lat, lon (e.g. 40.71, -74.00)..." />
+      <button type="submit" class="dm-search-btn" aria-label="Search">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="16.65" y1="16.65" x2="21" y2="21"></line>
+        </svg>
+      </button>
+    </form>
+
+    <div class="dm-right">
+      <span id="dmStoragePill" class="dm-storage-pill" title="Total map storage used">0 maps</span>
+      <button id="dmSidebarToggleBtn" class="dm-icon-btn" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
+      <button id="dmRefreshBtn" class="dm-icon-btn" title="Rescan maps folder" aria-label="Refresh">↻</button>
+      <button id="dmThemeBtn" class="dm-icon-btn" title="Toggle light / dark mode" aria-label="Toggle theme">🌙</button>
+    </div>
+  </header>
+
+  <main class="dm-workspace">
+    <!-- Collapsible Sidebar -->
+    <aside id="dmSidebar" class="dm-sidebar">
+      <div class="dm-tabs" role="tablist">
+        <button type="button" id="dmTabMaps" class="dm-tab active" role="tab" aria-selected="true">
+          Maps <span id="dmMapsCount" class="dm-tab-count">0</span>
+        </button>
+        <button type="button" id="dmTabPins" class="dm-tab" role="tab" aria-selected="false">
+          Pins <span id="dmPinsCount" class="dm-tab-count">0</span>
+        </button>
+      </div>
+
+      <div id="dmPanelMaps" class="dm-panel">
+        <div class="dm-panel-meta">
+          <span id="dmMapsDirLabel" class="dm-path-label" title="">maps/</span>
+          <span id="dmMapsSizeLabel" class="dm-muted">0 B</span>
+        </div>
+        <div id="dmMapList" class="dm-list"></div>
+        <div id="dmVectorNote" class="dm-note hidden">
+          Vector <code>.pbf</code> MBTiles require a vector renderer. Use raster PNG, JPG, or WebP MBTiles / tile folders for full map rendering.
+        </div>
+      </div>
+
+      <div id="dmPanelPins" class="dm-panel hidden">
+        <div class="dm-panel-actions">
+          <button type="button" id="dmAddPinBtn" class="dm-primary-btn">+ Drop Pin Mode</button>
+        </div>
+        <div id="dmPinList" class="dm-list"></div>
+      </div>
+    </aside>
+
+    <!-- Map Canvas Viewport -->
+    <section class="dm-map-stage">
+      <canvas id="dmCanvas" class="dm-canvas"></canvas>
+
+      <!-- Pin Mode Banner -->
+      <div id="dmPinModeBanner" class="dm-pin-banner hidden">
+        <span>Click anywhere on the map to place a pin</span>
+        <button type="button" id="dmCancelPinModeBtn" class="dm-banner-btn">Cancel</button>
+      </div>
+
+      <!-- Empty Maps Setup Card -->
+      <div id="dmSetupCard" class="dm-setup-card hidden">
+        <div class="dm-setup-head">
+          <strong>No offline map tiles found yet</strong>
+          <button type="button" id="dmDismissSetupBtn" class="dm-close-btn" aria-label="Dismiss">✕</button>
+        </div>
+        <p class="dm-setup-text">
+          Drop raster <code>.mbtiles</code> files or XYZ tile folders (<code>{z}/{x}/{y}.png</code>) into your maps folder and click <strong>↻</strong>.
+        </p>
+        <div class="dm-setup-path" id="dmSetupPath">maps/</div>
+        <p class="dm-setup-hint">
+          You can still pan, zoom, jump to coordinates, and save pins on the offline coordinate grid right now.
+        </p>
+      </div>
+
+      <!-- Map Controls -->
+      <div class="dm-controls">
+        <div class="dm-ctrl-group">
+          <button type="button" id="dmZoomInBtn" class="dm-ctrl-btn" title="Zoom in (+)" aria-label="Zoom in">+</button>
+          <button type="button" id="dmZoomOutBtn" class="dm-ctrl-btn" title="Zoom out (-)" aria-label="Zoom out">−</button>
+        </div>
+        <div class="dm-ctrl-group">
+          <button type="button" id="dmFitBoundsBtn" class="dm-ctrl-btn" title="Fit active map bounds" aria-label="Fit bounds">⌖</button>
+          <button type="button" id="dmDropPinToolBtn" class="dm-ctrl-btn" title="Drop a pin" aria-label="Drop a pin">📍</button>
+          <button type="button" id="dmResetViewBtn" class="dm-ctrl-btn" title="Reset world view" aria-label="Reset view">🌐</button>
+        </div>
+      </div>
+
+      <!-- Active Pin Popover -->
+      <div id="dmPinPopover" class="dm-pin-popover hidden">
+        <div class="dm-pop-head">
+          <div class="dm-pop-title-row">
+            <span id="dmPopDot" class="dm-pin-dot"></span>
+            <strong id="dmPopName"></strong>
+          </div>
+          <button type="button" id="dmPopCloseBtn" class="dm-close-btn" aria-label="Close">✕</button>
+        </div>
+        <div id="dmPopCoords" class="dm-pop-coords"></div>
+        <p id="dmPopNote" class="dm-pop-note"></p>
+        <div class="dm-pop-actions">
+          <button type="button" id="dmPopEditBtn" class="dm-secondary-btn">Edit</button>
+          <button type="button" id="dmPopDeleteBtn" class="dm-danger-btn">Delete</button>
+        </div>
+      </div>
+
+      <!-- Bottom HUD -->
+      <div class="dm-hud-bar">
+        <div id="dmScaleWrap" class="dm-scale-wrap">
+          <div id="dmScaleBar" class="dm-scale-bar"></div>
+          <span id="dmScaleLabel">1000 km</span>
+        </div>
+        <div class="dm-hud-chips">
+          <span id="dmZoomLabel" class="dm-hud-chip">z2</span>
+          <span id="dmCoordLabel" class="dm-hud-chip">0.0000, 0.0000</span>
+          <span id="dmAttribLabel" class="dm-hud-chip hidden"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Pin Editor Modal -->
+  <div id="dmPinModal" class="dm-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="dmPinModalTitle">
+    <div class="dm-modal">
+      <div class="dm-modal-head">
+        <h2 id="dmPinModalTitle">Add Pin</h2>
+        <button type="button" id="dmPinModalCloseBtn" class="dm-close-btn" aria-label="Close">✕</button>
+      </div>
+      <form id="dmPinForm" class="dm-modal-body">
+        <label class="dm-field">
+          <span>Name</span>
+          <input id="dmPinNameInput" type="text" maxlength="120" required placeholder="e.g. Base Camp, Home, Trailhead" />
+        </label>
+        <div class="dm-field-row">
+          <label class="dm-field">
+            <span>Latitude</span>
+            <input id="dmPinLatInput" type="number" step="any" min="-85.0511" max="85.0511" required />
+          </label>
+          <label class="dm-field">
+            <span>Longitude</span>
+            <input id="dmPinLonInput" type="number" step="any" min="-180" max="180" required />
+          </label>
+        </div>
+        <label class="dm-field">
+          <span>Note (optional)</span>
+          <textarea id="dmPinNoteInput" rows="3" maxlength="500" placeholder="Add notes, directions, or reminders..."></textarea>
+        </label>
+        <div class="dm-field">
+          <span>Color</span>
+          <div id="dmColorRow" class="dm-color-row">
+            <button type="button" class="dm-color-swatch active" data-color="#2563eb" style="background:#2563eb;" aria-label="Blue"></button>
+            <button type="button" class="dm-color-swatch" data-color="#dc2626" style="background:#dc2626;" aria-label="Red"></button>
+            <button type="button" class="dm-color-swatch" data-color="#059669" style="background:#059669;" aria-label="Green"></button>
+            <button type="button" class="dm-color-swatch" data-color="#d97706" style="background:#d97706;" aria-label="Amber"></button>
+            <button type="button" class="dm-color-swatch" data-color="#7c3aed" style="background:#7c3aed;" aria-label="Purple"></button>
+            <button type="button" class="dm-color-swatch" data-color="#0891b2" style="background:#0891b2;" aria-label="Cyan"></button>
+          </div>
+        </div>
+        <div class="dm-modal-actions">
+          <button type="button" id="dmPinCancelBtn" class="dm-secondary-btn">Cancel</button>
+          <button type="submit" id="dmPinSaveBtn" class="dm-primary-btn">Save Pin</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="dmToast" class="dm-toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/duckmaps.js"></script>
+</body>
+</html>

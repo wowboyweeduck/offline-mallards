@@ -37,6 +37,9 @@
       <a href="/littlereads" id="littlereadsNavBtn" class="ghost-btn" title="Open Little Reads offline reader" style="text-decoration:none;">
         📖 Little Reads
       </a>
+      <a href="/maps" id="duckmapsNavBtn" class="ghost-btn" title="Open DuckMaps offline maps" style="text-decoration:none;">
+        🗺️ DuckMaps
+      </a>
       <button id="browseBtn" class="ghost-btn" title="Browse HTML apps and Kiwix files">
         Browse
       </button>
@@ -81,6 +84,7 @@
           <button id="homeBrowseBtn" class="secondary-btn">Browse HTML &amp; Kiwix</button>
           <a href="/ducktube" class="secondary-btn" style="text-decoration:none;">▶ DuckTube</a>
           <a href="/littlereads" class="secondary-btn" style="text-decoration:none;">📖 Little Reads</a>
+          <a href="/maps" class="secondary-btn" style="text-decoration:none;">🗺️ DuckMaps</a>
         </div>
         <p id="statusLine" class="status-line"></p>
       </div>
@@ -296,6 +300,15 @@
         </div>
 
         <div class="setting-row">
+          <label for="mapsDirInput">DuckMaps Folder Path</label>
+          <div class="path-input-row">
+            <input id="mapsDirInput" type="text" class="text-input" placeholder="./maps" />
+            <button type="button" class="secondary-btn browse-folder-btn" data-target="mapsDirInput" data-title="Choose DuckMaps Folder">Browse…</button>
+          </div>
+          <p class="setting-help">Drop raster <code>.mbtiles</code> files or XYZ tile folders (<code>{z}/{x}/{y}.png</code>) inside.</p>
+        </div>
+
+        <div class="setting-row">
           <label for="duplicateLabelInput">Same-Name Results Button Text</label>
           <input id="duplicateLabelInput" type="text" class="text-input" placeholder="Show other results with same name" />
         </div>
@@ -324,6 +337,10 @@
             <label class="ext-field">
               <span class="ext-label">📖 Little Reads</span>
               <span class="ext-input-wrap"><span class="ext-dot">.</span><input id="extReadInput" type="text" maxlength="20" placeholder="read" autocomplete="off" /></span>
+            </label>
+            <label class="ext-field">
+              <span class="ext-label">🗺️ DuckMaps</span>
+              <span class="ext-input-wrap"><span class="ext-dot">.</span><input id="extMapInput" type="text" maxlength="20" placeholder="map" autocomplete="off" /></span>
             </label>
           </div>
         </div>
