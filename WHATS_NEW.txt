@@ -53,8 +53,30 @@ to install, set up, and use—no terminal or coding knowledge required.
 - You can still type or paste a folder path manually anytime.
 
 
-4. Bug Fixes & Stability Improvements
--------------------------------------
+4. DuckMaps: Offline Map Viewer (.mbtiles, XYZ Tiles & Pins)
+------------------------------------------------------------
+- Added DuckMaps at /maps (also reachable via duckmaps.com or <name>.map).
+- Supports .mbtiles archives (including deduplicated SQLite VIEW schemas)
+  and local {z}/{x}/{y} XYZ raster tile folders (.png, .jpg, .webp).
+- Interactive pan, zoom, and multi-touch pinch-to-zoom controls, coordinate
+  search, Dark/Light theme sync, and persistent custom pins (maps_pins.json).
+- Integrated DuckMaps maps and pins into unified local search and source
+  priority settings, plus a configurable maps/ folder with Browse... picker.
+
+
+5. Bug Fixes, Security & Stability Improvements
+-----------------------------------------------
+- Auto-fallback to a free local port if another app is already using port
+  8080, and wait for server readiness before opening the browser.
+- Hardened local API security with CSRF/Origin/Referer checks and request
+  body size limits across mutating endpoints.
+- Fixed .map shortcut resolution, DuckMaps theme initialization, pinch
+  gesture handling, pin latitude bounds, and gzipped vector tile headers.
+- Fixed frontend race conditions in AI streaming, search/browse navigation,
+  viewer overlay history navigation, and Settings drag-and-drop reordering.
+- Hardened backend file serving, HTML discovery, Kiwix catalog refresh,
+  atomic pin saving, daemon HTTP handler threads, and launcher scripts
+  (duck.bat / duck.sh).
 - Prevented duplicate kiwix-serve launches when opening Offline Mallards
   while an instance is already running, and made startup faster by loading
   Kiwix in the background after the server binds.
@@ -80,7 +102,7 @@ to install, set up, and use—no terminal or coding knowledge required.
   parsing.
 
 
-5. Docs & Build Cleanup
+6. Docs & Build Cleanup
 -----------------------
 - Updated README.md with "Easy Install (Windows Installer)" and developer
   build instructions for OfflineMallards-Setup.exe.
