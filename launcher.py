@@ -59,13 +59,53 @@ def _create_tray_image():
     return img
 
 
+def _running_port_file() -> Path:
+    return om_server.DATA_DIR / ".running_port"
+
+
+def _find_existing_instance_port(preferred_port: int) -> int | None:
+    candidates: list[int] = []
+    pf = _running_port_file()
+    if pf.is_file():
+        try:
+            p = int(pf.read_text(encoding="utf-8").strip())
+            if 1 <= p <= 65535:
+                candidates.append(p)
+        except Exception:
+            pass
+    if preferred_port not in candidates:
+        candidates.append(preferred_port)
+    for port in candidates:
+        if om_server.is_offline_mallards_running(port, timeout=0.5):
+            return port
+    return None
+
+
+def _write_running_port(port: int) -> None:
+    try:
+        om_server.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        _running_port_file().write_text(str(port), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _clear_running_port(port: int) -> None:
+    pf = _running_port_file()
+    try:
+        if pf.is_file() and pf.read_text(encoding="utf-8").strip() == str(port):
+            pf.unlink()
+    except OSError:
+        pass
+
+
 def _open_when_ready(url: str, stop_event: threading.Event, timeout: float = 8.0) -> None:
     """Wait until the local HTTP server responds before opening the browser."""
+    health_url = f"{url.rstrip('/')}/api/health"
     deadline = time.monotonic() + timeout
     while not stop_event.is_set() and time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(url, timeout=0.5) as resp:
-                if resp.status < 500:
+            with urllib.request.urlopen(health_url, timeout=0.5) as resp:
+                if resp.status == 200:
                     break
         except Exception:
             time.sleep(0.1)
@@ -73,7 +113,7 @@ def _open_when_ready(url: str, stop_event: threading.Event, timeout: float = 8.0
         webbrowser.open(url)
 
 
-def _run_with_tray(httpd: om_server.ThreadingHTTPServer, url: str) -> None:
+def _run_with_tray(httpd: om_server.ThreadingHTTPServer, url: str, port: int) -> None:
     import pystray
 
     def on_open(icon, item) -> None:
@@ -94,6 +134,7 @@ def _run_with_tray(httpd: om_server.ThreadingHTTPServer, url: str) -> None:
 
     icon = pystray.Icon("OfflineMallards", _create_tray_image(), "Offline Mallards", menu)
     stop_event = threading.Event()
+    _write_running_port(port)
 
     threading.Thread(target=om_server.APP.start, daemon=True, name="kiwix-startup").start()
     server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -114,6 +155,7 @@ def _run_with_tray(httpd: om_server.ThreadingHTTPServer, url: str) -> None:
                 server_thread.join(timeout=0.5)
     finally:
         stop_event.set()
+        _clear_running_port(port)
         try:
             om_server.APP._stop_kiwix()
         finally:
@@ -123,14 +165,16 @@ def _run_with_tray(httpd: om_server.ThreadingHTTPServer, url: str) -> None:
 
 
 def main() -> None:
-    port = int(om_server.APP.config.get("port", 8080))
-    url = f"http://127.0.0.1:{port}"
-    try:
-        httpd = om_server.ThreadingHTTPServer(("127.0.0.1", port), om_server.DuckRequestHandler)
-    except OSError:
-        # Already running (most likely) — just open the browser to the existing instance.
-        webbrowser.open(url)
+    preferred_port = int(om_server.APP.config.get("port", 8080))
+    kiwix_port = int(om_server.APP.config.get("kiwix_port", 8081))
+
+    existing_port = _find_existing_instance_port(preferred_port)
+    if existing_port is not None:
+        webbrowser.open(f"http://127.0.0.1:{existing_port}")
         return
+
+    httpd, port = om_server.bind_duck_server(preferred_port, skip_ports={kiwix_port})
+    url = f"http://127.0.0.1:{port}"
 
     try:
         import pystray  # noqa: F401
@@ -140,7 +184,7 @@ def main() -> None:
         om_server.main(open_browser=True)
         return
 
-    _run_with_tray(httpd, url)
+    _run_with_tray(httpd, url, port)
 
 
 if __name__ == "__main__":

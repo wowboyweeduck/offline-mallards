@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -2381,6 +2382,9 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             html_dir = resolve_dir(APP.config["html_dir"])
             self._serve_file(html_dir, rel)
             return
+        if path == "/api/health":
+            self._send_json({"app": "offline-mallards", "ok": True})
+            return
         if path == "/api/config":
             APP.sync_sources()
             APP.ensure_kiwix_synced_async()
@@ -2730,11 +2734,75 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         self.send_error(404, "Not found")
 
 
+class DuckHTTPServer(ThreadingHTTPServer):
+    # On Windows, SO_REUSEADDR allows binding on top of another process listening on the same port.
+    allow_reuse_address = False
+
+    def server_bind(self) -> None:
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
+        super().server_bind()
+
+
+def is_offline_mallards_running(port: int, timeout: float = 0.5) -> bool:
+    """Return True only if an Offline Mallards server responds on 127.0.0.1:port."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as resp:
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            return isinstance(data, dict) and data.get("app") == "offline-mallards"
+    except Exception:
+        return False
+
+
+def is_port_accepting_connections(port: int, timeout: float = 0.2) -> bool:
+    """Detect if any local service (IPv4 or IPv6 wildcard) is already listening on port."""
+    for host in ("127.0.0.1", "::1"):
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def bind_duck_server(preferred_port: int, skip_ports: set[int] | None = None) -> tuple[DuckHTTPServer, int]:
+    """Bind DuckHTTPServer to preferred_port, or fall back to the next free local port."""
+    skip = set(skip_ports or ())
+    candidates = [preferred_port] + [
+        p for p in range(max(1024, preferred_port + 1), min(65535, preferred_port + 120))
+        if p not in skip
+    ]
+    last_err: OSError | None = None
+    for candidate in candidates:
+        if is_port_accepting_connections(candidate):
+            continue
+        try:
+            httpd = DuckHTTPServer(("127.0.0.1", candidate), DuckRequestHandler)
+            return httpd, candidate
+        except OSError as exc:
+            last_err = exc
+            continue
+    # Final fallback: let the OS choose an ephemeral port
+    try:
+        httpd = DuckHTTPServer(("127.0.0.1", 0), DuckRequestHandler)
+        return httpd, int(httpd.server_address[1])
+    except OSError as exc:
+        raise last_err or exc
+
+
 def main(open_browser: bool | None = None) -> None:
-    port = int(APP.config.get("port", 8080))
+    preferred_port = int(APP.config.get("port", 8080))
+    kiwix_port = int(APP.config.get("kiwix_port", 8081))
+    server, port = bind_duck_server(preferred_port, skip_ports={kiwix_port})
     url = f"http://127.0.0.1:{port}"
-    server = ThreadingHTTPServer(("127.0.0.1", port), DuckRequestHandler)
     threading.Thread(target=APP.start, daemon=True, name="kiwix-startup").start()
+    if port != preferred_port:
+        print(f"[info] Port {preferred_port} is in use by another app; using {port} instead.")
     print(f"Offline Mallards running at {url}")
     print(f"Data folder: {DATA_DIR}")
 
