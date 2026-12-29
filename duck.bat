@@ -2,14 +2,15 @@
 setlocal enabledelayedexpansion
 
 set "DIR=%~dp0"
+set "OM_DIR=%DIR%"
 set "SERVER=%DIR%server.py"
 set "PORT=8080"
-for /f "tokens=*" %%A in ('powershell -NoProfile -Command "try { $c = Get-Content -Raw '%DIR%config.json' | ConvertFrom-Json; if ($c.port) { $c.port } else { 8080 } } catch { 8080 }"') do set "PORT=%%A"
+for /f "tokens=*" %%A in ('powershell -NoProfile -Command "try { $c = Get-Content -Raw (Join-Path $env:OM_DIR 'config.json') | ConvertFrom-Json; if ($c.port) { $c.port } else { 8080 } } catch { 8080 }"') do set "PORT=%%A"
 set "URL=http://127.0.0.1:%PORT%"
 
 :check_running
 set "PID="
-for /f "tokens=*" %%P in ('powershell -NoProfile -Command "(Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and ($_.CommandLine -like '*%DIR%server.py*' -or $_.CommandLine -match '(^|[\s\"])server\.py([\s\"]|$)') } | Select-Object -First 1 -ExpandProperty ProcessId)"') do set "PID=%%P"
+for /f "tokens=*" %%P in ('powershell -NoProfile -Command "$s = Join-Path $env:OM_DIR 'server.py'; (Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -and ($_.CommandLine.IndexOf($s, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $_.CommandLine -match '(^|[\s\x22])server\.py([\s\x22]|$)') } | Select-Object -First 1 -ExpandProperty ProcessId)"') do set "PID=%%P"
 
 echo ==================================
 echo   Offline Mallards Launcher (Windows)
@@ -36,9 +37,9 @@ if "%CHOICE%"=="1" (
     echo.
     echo Starting Offline Mallards...
     start "Offline Mallards" /min python "%SERVER%"
-    timeout /t 2 /nobreak >nul
+    powershell -NoProfile -Command "Start-Sleep -Seconds 2"
     set "NEW_PID="
-    for /f "tokens=*" %%P in ('powershell -NoProfile -Command "(Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and ($_.CommandLine -like '*%DIR%server.py*' -or $_.CommandLine -match '(^|[\s\"])server\.py([\s\"]|$)') } | Select-Object -First 1 -ExpandProperty ProcessId)"') do set "NEW_PID=%%P"
+    for /f "tokens=*" %%P in ('powershell -NoProfile -Command "$s = Join-Path $env:OM_DIR 'server.py'; (Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -and ($_.CommandLine.IndexOf($s, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $_.CommandLine -match '(^|[\s\x22])server\.py([\s\x22]|$)') } | Select-Object -First 1 -ExpandProperty ProcessId)"') do set "NEW_PID=%%P"
     if defined NEW_PID (
         echo Started! Open: %URL% (PID !NEW_PID!^)
         pause

@@ -1,0 +1,90 @@
+Offline Mallards — What's New in This Update
+=============================================
+
+This update focuses on making Offline Mallards much easier for everyday users
+to install, set up, and use—no terminal or coding knowledge required.
+
+
+1. Windows .exe Installer Setup (No Python or kiwix-serve Needed!)
+------------------------------------------------------------------
+- Added Windows installer packaging (PyInstaller + Inno Setup) to build a
+  standalone OfflineMallards-Setup.exe with everything bundled inside.
+- Added a Windows desktop launcher (launcher.py) with a system tray icon:
+    * Open Offline Mallards
+    * Open My Folder (Documents\OfflineMallards)
+    * Quit (cleanly stops kiwix-serve in the background)
+- Automatically opens Offline Mallards in your default browser on launch.
+- Hides background kiwix-serve console windows on Windows.
+- Keeps personal files (config.json, html_files, vids, reads, wallpapers)
+  in Documents\OfflineMallards for installed builds so updates never wipe
+  your library, and automatically seeds starter HTML apps on first run.
+- Added GPLv3 third-party notices for bundled kiwix-serve.
+
+
+2. DuckTube: Simple Mode & Advanced Multi-Resolution Mode
+---------------------------------------------------------
+- Simple Mode (new default):
+    * Just pick ONE folder, drop your videos inside, and start watching.
+    * No more forced 360p/480p/720p subfolders or cluttered empty chips.
+- Advanced Mode:
+    * Add as many custom resolution folders as you want (e.g., 360p, 480p,
+      720p, 1080p, 1440p, 4K) with custom labels and paths.
+    * Automatically sorts resolutions from lowest to highest and updates
+      filter chips and the storage breakdown bar dynamically.
+    * Existing libraries with videos in vids/360p, 480p, or 720p are
+      automatically migrated to Advanced mode so nothing breaks.
+- YouTube-Style Quality Menu:
+    * Whenever a video has matching filenames in 2 or more Advanced folders,
+      a compact quality menu (gear icon + resolution dropdown) appears in
+      the player, ordered highest to lowest with checkmarks and file sizes.
+    * Switching quality keeps your current playback timestamp and play/pause
+      state.
+
+
+3. Native "Browse..." Folder Picker in Settings
+-----------------------------------------------
+- Every folder field in Settings now has a "Browse..." button that opens your
+  computer's native folder picker dialog:
+    * Kiwix Folder (.zim files)
+    * HTML Files Folder
+    * DuckTube Simple Folder
+    * Each DuckTube Advanced Resolution Folder
+    * Little Reads Folder
+- You can still type or paste a folder path manually anytime.
+
+
+4. Bug Fixes & Stability Improvements
+-------------------------------------
+- Prevented duplicate kiwix-serve launches when opening Offline Mallards
+  while an instance is already running, and made startup faster by loading
+  Kiwix in the background after the server binds.
+- Fixed Windows windowed (.exe) crash handling when stdout/stderr are absent
+  and added broken-pipe/connection-reset guards when serving files and JSON.
+- Fixed a shutdown race condition when quitting from the system tray and
+  fixed a port-conflict error in the tray fallback path.
+- Made the native "Browse..." folder picker run on a dedicated UI thread so
+  it stays stable across repeated uses, and blocked local HTML/Reads apps
+  from triggering it.
+- Fixed HTML attribute escaping (quotes and apostrophes) across Search,
+  DuckTube, and Little Reads to prevent broken UI and markdown link XSS.
+- Initialized DuckTube Advanced folder routes on startup and updated the
+  DuckTube shortcut error hint to match Simple/Advanced modes.
+- Fixed -KiwixDir binary staging in packaging\build_installer.ps1.
+
+
+5. Docs & Build Cleanup
+-----------------------
+- Updated README.md with "Easy Install (Windows Installer)" and developer
+  build instructions for OfflineMallards-Setup.exe.
+- Updated .gitignore to exclude build/, dist/, and packaging/vendor/.
+
+
+How to Build the Windows Installer (Developers)
+-----------------------------------------------
+1. Install build tools:
+     pip install pyinstaller pystray pillow
+   (Plus Inno Setup 6 to compile the final Setup .exe.)
+2. Run:
+     .\packaging\build_installer.ps1 -KiwixZip "C:\path\to\kiwix-tools_win-x86_64.zip"
+3. Find the installer at:
+     dist\OfflineMallards-Setup.exe

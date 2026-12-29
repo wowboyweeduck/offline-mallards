@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""
+Windows desktop launcher for Offline Mallards.
+Starts the local HTTP server, opens the user's browser, and shows a system tray icon
+(Open Offline Mallards / Open My Folder / Quit) so average users never need a terminal.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+import webbrowser
+from pathlib import Path
+
+# In PyInstaller console=False builds, sys.stdout and sys.stderr are None.
+# Redirect them to os.devnull so any library or traceback write never crashes.
+_DEVNULL_HANDLES = []
+if sys.stdout is None:
+    _fh = open(os.devnull, "w", encoding="utf-8")
+    _DEVNULL_HANDLES.append(_fh)
+    sys.stdout = _fh
+if sys.stderr is None:
+    _fh = open(os.devnull, "w", encoding="utf-8")
+    _DEVNULL_HANDLES.append(_fh)
+    sys.stderr = _fh
+
+import server as om_server
+
+
+def _open_data_folder(folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(str(folder))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(folder)])
+    else:
+        subprocess.Popen(["xdg-open", str(folder)])
+
+
+def _create_tray_image():
+    from PIL import Image, ImageDraw
+
+    size = 64
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    # Soft blue pond circle
+    draw.ellipse((2, 2, 62, 62), fill=(37, 99, 235, 255))
+    # Yellow duck body + head
+    draw.ellipse((14, 30, 50, 52), fill=(250, 204, 21, 255))
+    draw.ellipse((28, 16, 48, 36), fill=(250, 204, 21, 255))
+    # Orange beak
+    draw.polygon([(45, 24), (56, 27), (45, 31)], fill=(249, 115, 22, 255))
+    # Eye
+    draw.ellipse((39, 22, 43, 26), fill=(17, 24, 39, 255))
+    return img
+
+
+def _run_with_tray(httpd: om_server.ThreadingHTTPServer, url: str) -> None:
+    import pystray
+
+    def on_open(icon, item) -> None:
+        webbrowser.open(url)
+
+    def on_folder(icon, item) -> None:
+        _open_data_folder(om_server.DATA_DIR)
+
+    def on_quit(icon, item) -> None:
+        icon.stop()
+
+    menu = pystray.Menu(
+        pystray.MenuItem("Open Offline Mallards", on_open, default=True),
+        pystray.MenuItem("Open My Folder", on_folder),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Quit", on_quit),
+    )
+
+    icon = pystray.Icon("OfflineMallards", _create_tray_image(), "Offline Mallards", menu)
+
+    threading.Thread(target=om_server.APP.start, daemon=True, name="kiwix-startup").start()
+    server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    server_thread.start()
+    threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+
+    try:
+        icon.run()
+    finally:
+        try:
+            om_server.APP._stop_kiwix()
+        finally:
+            httpd.shutdown()
+            server_thread.join(timeout=2.0)
+            httpd.server_close()
+
+
+def main() -> None:
+    port = int(om_server.APP.config.get("port", 8080))
+    url = f"http://127.0.0.1:{port}"
+    try:
+        httpd = om_server.ThreadingHTTPServer(("127.0.0.1", port), om_server.DuckRequestHandler)
+    except OSError:
+        # Already running (most likely) — just open the browser to the existing instance.
+        webbrowser.open(url)
+        return
+
+    try:
+        import pystray  # noqa: F401
+        from PIL import Image  # noqa: F401
+    except ImportError:
+        httpd.server_close()
+        om_server.main(open_browser=True)
+        return
+
+    _run_with_tray(httpd, url)
+
+
+if __name__ == "__main__":
+    main()

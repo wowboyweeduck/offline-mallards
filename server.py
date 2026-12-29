@@ -16,6 +16,7 @@ mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("text/markdown", ".md")
 mimetypes.add_type("text/markdown", ".markdown")
 mimetypes.add_type("application/pdf", ".pdf")
+import hashlib
 import os
 import re
 import shutil
@@ -28,18 +29,68 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-BASE_DIR = Path(__file__).resolve().parent
-STATIC_DIR = BASE_DIR / "static"
-WALLPAPERS_DIR = BASE_DIR / "wallpapers"
-CONFIG_PATH = BASE_DIR / "config.json"
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+if IS_FROZEN:
+    EXE_DIR = Path(sys.executable).resolve().parent
+    RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", EXE_DIR))
+    _env_data_dir = os.environ.get("OFFLINE_MALLARDS_DATA_DIR", "").strip()
+    DATA_DIR = Path(_env_data_dir).expanduser().resolve() if _env_data_dir else (Path.home() / "Documents" / "OfflineMallards")
+else:
+    EXE_DIR = Path(__file__).resolve().parent
+    RESOURCE_DIR = EXE_DIR
+    _env_data_dir = os.environ.get("OFFLINE_MALLARDS_DATA_DIR", "").strip()
+    DATA_DIR = Path(_env_data_dir).expanduser().resolve() if _env_data_dir else EXE_DIR
+
+BASE_DIR = DATA_DIR
+STATIC_DIR = RESOURCE_DIR / "static" if (RESOURCE_DIR / "static").is_dir() else (EXE_DIR / "static")
+WALLPAPERS_DIR = DATA_DIR / "wallpapers"
+CONFIG_PATH = DATA_DIR / "config.json"
 ALLOWED_WALLPAPER_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
 MAX_WALLPAPER_BYTES = 25 * 1024 * 1024  # 25 MB
+
+
+def ensure_data_dir_seeded() -> None:
+    """Create the user data folder and seed starter HTML apps on first run (frozen builds)."""
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"[warn] Could not create data folder at {DATA_DIR}: {exc}", file=sys.stderr)
+        return
+    if IS_FROZEN:
+        target_html = DATA_DIR / "html_files"
+        if not target_html.exists():
+            for candidate in (EXE_DIR / "html_files", RESOURCE_DIR / "html_files"):
+                if candidate.is_dir():
+                    try:
+                        shutil.copytree(candidate, target_html)
+                    except OSError as exc:
+                        print(f"[warn] Could not copy starter html_files: {exc}", file=sys.stderr)
+                    break
+        (DATA_DIR / "html_files").mkdir(parents=True, exist_ok=True)
+
+
+def find_kiwix_serve() -> str | None:
+    """Prefer a bundled kiwix-serve binary next to the app, then fall back to PATH."""
+    names = ("kiwix-serve.exe", "kiwix-serve") if sys.platform == "win32" else ("kiwix-serve", "kiwix-serve.exe")
+    search_dirs = [
+        EXE_DIR / "bin",
+        EXE_DIR,
+        RESOURCE_DIR / "bin",
+        RESOURCE_DIR,
+    ]
+    for d in search_dirs:
+        for name in names:
+            candidate = d / name
+            if candidate.is_file():
+                return str(candidate)
+    return shutil.which("kiwix-serve") or shutil.which("kiwix-serve.exe")
 
 def get_default_kiwix_dir() -> str:
     if sys.platform == "win32":
@@ -64,6 +115,74 @@ DEFAULT_SHORTCUT_EXTS = {
 SHORTCUT_EXT_RE = re.compile(r"^[a-z0-9]{1,20}$")
 DUCKTUBE_RESOLUTIONS = ("360p", "480p", "720p")
 VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".ogv"}
+
+
+def resolution_sort_key(label: str) -> tuple[int, str]:
+    """Sort resolution labels numerically (e.g. 360p < 480p < 720p < 1080p < 4K)."""
+    s = (label or "").strip().lower()
+    if s in ("8k", "4320p"):
+        return (4320, s)
+    if s in ("4k", "2160p", "uhd"):
+        return (2160, s)
+    if s in ("2k", "1440p", "qhd"):
+        return (1440, s)
+    m = re.match(r"^(\d{3,4})p?$", s)
+    if m:
+        return (int(m.group(1)), s)
+    return (99999, s)
+
+
+def make_folder_id(label: str, path: str) -> str:
+    digest = hashlib.sha1(f"{label}|{path}".encode("utf-8", errors="ignore")).hexdigest()[:12]
+    return f"f_{digest}"
+
+
+_PICK_FOLDER_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="tk-folder-picker"
+)
+
+
+def _pick_folder_dialog_impl(initial_dir: str = "", title: str = "Select Folder") -> str | None:
+    """Run tkinter folder dialog on the dedicated single UI thread."""
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except Exception as exc:
+        raise RuntimeError(f"Native folder picker unavailable: {exc}") from exc
+
+    init = ""
+    if initial_dir:
+        try:
+            p = resolve_dir(initial_dir)
+            if p.is_dir():
+                init = str(p)
+        except Exception:
+            init = ""
+
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except Exception:
+            pass
+        selected = filedialog.askdirectory(
+            parent=root,
+            title=title or "Select Folder",
+            initialdir=init or None,
+            mustexist=False,
+        )
+        return str(selected) if selected else None
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+
+def pick_folder_dialog(initial_dir: str = "", title: str = "Select Folder") -> str | None:
+    """Open a native OS folder picker dialog using stdlib tkinter on a dedicated thread."""
+    return _PICK_FOLDER_EXECUTOR.submit(_pick_folder_dialog_impl, initial_dir, title).result()
 THUMB_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 READ_TEXT_EXTS = {".txt", ".log", ".csv", ".json"}
 READ_MD_EXTS = {".md", ".markdown"}
@@ -281,17 +400,28 @@ class ArticleTextExtractor(HTMLParser):
 
 
 class DuckSearchApp:
-    def __init__(self) -> None:
+    def __init__(self, auto_start_kiwix: bool = False) -> None:
         self.lock = threading.RLock()
         self.kiwix_proc: subprocess.Popen[bytes] | None = None
         self.kiwix_books: dict[str, dict[str, str]] = {}  # zim_filename -> {content_id, title, summary}
         self.kiwix_error: str = ""
         self.kiwix_running_key: tuple[Any, ...] = ()
         self._kiwix_enabled_paths: list[str] = []
+        self._ducktube_folder_map: dict[str, Path] = {}
         self.config: dict[str, Any] = self._load_config()
+        ensure_data_dir_seeded()
+        self._migrate_ducktube_config()
+        self._ducktube_folder_map = {
+            item["id"]: resolve_dir(item["path"]) for item in self.get_ducktube_folders()
+        }
         self.ensure_vids_dirs()
         self.ensure_reads_dir()
         self.sync_sources()
+        if auto_start_kiwix:
+            self._ensure_kiwix_running(force=True)
+
+    def start(self) -> None:
+        """Start background services (kiwix-serve) once this instance owns the HTTP port."""
         self._ensure_kiwix_running(force=True)
 
     def _default_config(self) -> dict[str, Any]:
@@ -299,6 +429,8 @@ class DuckSearchApp:
             "kiwix_dir": DEFAULT_KIWIX_DIR,
             "html_dir": DEFAULT_HTML_DIR,
             "vids_dir": DEFAULT_VIDS_DIR,
+            "ducktube_mode": "simple",
+            "ducktube_folders": [],
             "reads_dir": DEFAULT_READS_DIR,
             "theme": "light",
             "duplicate_label": "Show other results with same name",
@@ -349,8 +481,9 @@ class DuckSearchApp:
 
     def _save_config(self) -> None:
         with self.lock:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
             data = json.dumps(self.config, indent=2)
-            fd, tmp_name = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=str(BASE_DIR))
+            fd, tmp_name = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=str(DATA_DIR))
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(data)
@@ -364,14 +497,65 @@ class DuckSearchApp:
                     pass
                 raise
 
+    def _migrate_ducktube_config(self) -> None:
+        """Preserve legacy 360p/480p/720p subfolders if an existing config lacks ducktube_mode."""
+        if "ducktube_mode" in self.config and self.config["ducktube_mode"] in ("simple", "advanced"):
+            return
+        vids_dir = resolve_dir(self.config.get("vids_dir", DEFAULT_VIDS_DIR))
+        legacy_folders: list[dict[str, str]] = []
+        has_legacy_videos = False
+        for res in DUCKTUBE_RESOLUTIONS:
+            sub = vids_dir / res
+            if sub.is_dir():
+                try:
+                    if any(c.is_file() and c.suffix.lower() in VIDEO_EXTS for c in sub.iterdir()):
+                        has_legacy_videos = True
+                except OSError:
+                    pass
+                legacy_folders.append({"label": res, "path": str(sub)})
+        if has_legacy_videos:
+            self.config["ducktube_mode"] = "advanced"
+            self.config["ducktube_folders"] = legacy_folders
+        else:
+            self.config["ducktube_mode"] = "simple"
+            if not isinstance(self.config.get("ducktube_folders"), list):
+                self.config["ducktube_folders"] = []
+
+    def get_ducktube_mode(self) -> str:
+        mode = self.config.get("ducktube_mode", "simple")
+        return mode if mode in ("simple", "advanced") else "simple"
+
+    def get_ducktube_folders(self) -> list[dict[str, str]]:
+        raw = self.config.get("ducktube_folders")
+        out: list[dict[str, str]] = []
+        if isinstance(raw, list):
+            for item in raw:
+                if not isinstance(item, dict):
+                    continue
+                label = str(item.get("label") or "").strip()
+                path = str(item.get("path") or "").strip()
+                if not path:
+                    continue
+                if not label:
+                    label = Path(path).name or "Video"
+                out.append({
+                    "id": make_folder_id(label, path),
+                    "label": label,
+                    "path": path,
+                })
+        out.sort(key=lambda x: resolution_sort_key(x["label"]))
+        return out
+
+    def get_ducktube_folder_map(self) -> dict[str, Path]:
+        with self.lock:
+            return dict(self._ducktube_folder_map)
+
     def ensure_vids_dirs(self) -> Path:
         vids_dir = resolve_dir(self.config.get("vids_dir", DEFAULT_VIDS_DIR))
         try:
             vids_dir.mkdir(parents=True, exist_ok=True)
-            for res in DUCKTUBE_RESOLUTIONS:
-                (vids_dir / res).mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            print(f"[warn] Could not create DuckTube folders in {vids_dir}: {exc}", file=sys.stderr)
+            print(f"[warn] Could not create DuckTube folder at {vids_dir}: {exc}", file=sys.stderr)
         return vids_dir
 
     def ensure_reads_dir(self) -> Path:
@@ -523,12 +707,31 @@ class DuckSearchApp:
         }
 
     def discover_videos(self, query: str = "") -> dict[str, Any]:
+        mode = self.get_ducktube_mode()
         vids_dir = self.ensure_vids_dirs()
         res_stats: dict[str, dict[str, Any]] = {}
+        res_order: list[str] = []
         grouped: dict[str, dict[str, Any]] = {}
+        folder_map: dict[str, Path] = {}
         total_bytes = 0
 
-        # Pre-index root thumbnails
+        # Build scan buckets depending on mode
+        if mode == "advanced":
+            configured = self.get_ducktube_folders()
+            scan_buckets: list[tuple[str, str, Path]] = []
+            for item in configured:
+                p = resolve_dir(item["path"])
+                fid = item["id"]
+                folder_map[fid] = p
+                scan_buckets.append((fid, item["label"], p))
+        else:
+            scan_buckets = [("_root", "Original", vids_dir)]
+            folder_map["_root"] = vids_dir
+
+        with self.lock:
+            self._ducktube_folder_map = folder_map
+
+        # Pre-index root thumbnails in simple mode (or as fallback)
         root_thumbs: dict[str, str] = {}
         try:
             if vids_dir.is_dir():
@@ -538,10 +741,11 @@ class DuckSearchApp:
         except OSError:
             pass
 
-        for res in DUCKTUBE_RESOLUTIONS:
-            res_dir = vids_dir / res
-            res_bytes = 0
-            res_count = 0
+        for bucket_id, res, res_dir in scan_buckets:
+            if res not in res_order:
+                res_order.append(res)
+            res_bytes = res_stats.get(res, {}).get("bytes", 0)
+            res_count = res_stats.get(res, {}).get("count", 0)
             res_thumbs: dict[str, str] = {}
 
             try:
@@ -552,7 +756,7 @@ class DuckSearchApp:
             if res_entries:
                 for child in res_entries:
                     if child.is_file() and child.suffix.lower() in THUMB_EXTS:
-                        res_thumbs[normalize_title(child.stem)] = f"/media/{res}/" + urllib.parse.quote(child.name)
+                        res_thumbs[normalize_title(child.stem)] = f"/media/{bucket_id}/" + urllib.parse.quote(child.name)
 
                 for child in sorted(res_entries, key=lambda p: p.name.lower()):
                     if not child.is_file() or child.name.startswith("."):
@@ -571,7 +775,7 @@ class DuckSearchApp:
                     total_bytes += size
 
                     base_key = normalize_title(child.stem) or child.stem.lower()
-                    vid_url = f"/media/{res}/" + urllib.parse.quote(child.name)
+                    vid_url = f"/media/{bucket_id}/" + urllib.parse.quote(child.name)
                     thumb_url = res_thumbs.get(base_key) or root_thumbs.get(base_key) or ""
 
                     vid_key = base_key
@@ -602,6 +806,7 @@ class DuckSearchApp:
                     entry["qualities"][res] = {
                         "resolution": res,
                         "filename": child.name,
+                        "folder_label": res,
                         "url": vid_url,
                         "size": size,
                         "size_label": format_bytes(size),
@@ -618,9 +823,10 @@ class DuckSearchApp:
                 "gb_label": format_gb(res_bytes),
             }
 
+        res_order.sort(key=resolution_sort_key)
         videos = list(grouped.values())
         for v in videos:
-            avail = [r for r in DUCKTUBE_RESOLUTIONS if r in v["qualities"]]
+            avail = sorted(v["qualities"].keys(), key=resolution_sort_key)
             v["available_resolutions"] = avail
             v["default_resolution"] = avail[-1] if avail else ""
             v["total_size_label"] = format_bytes(v["total_bytes"])
@@ -637,13 +843,19 @@ class DuckSearchApp:
             ]
 
         return {
+            "mode": mode,
             "vids_dir": str(vids_dir),
+            "folders": [
+                {"id": bid, "label": label, "path": str(path)}
+                for bid, label, path in scan_buckets
+            ],
             "videos": videos,
             "storage": {
                 "total_bytes": total_bytes,
                 "total_size_label": format_bytes(total_bytes),
                 "total_gb_label": format_gb(total_bytes),
                 "total_videos": len(grouped),
+                "res_order": res_order,
                 "resolutions": res_stats,
             },
         }
@@ -879,10 +1091,10 @@ class DuckSearchApp:
 
     def _ensure_kiwix_running(self, force: bool = False) -> None:
         with self.lock:
-            kiwix_bin = shutil.which("kiwix-serve") or shutil.which("kiwix-serve.exe")
+            kiwix_bin = find_kiwix_serve()
             if not kiwix_bin:
                 self._stop_kiwix()
-                self.kiwix_error = "kiwix-serve is not installed or not on PATH. Install kiwix-tools (kiwix-serve / kiwix-serve.exe) and restart."
+                self.kiwix_error = "kiwix-serve is not installed or bundled. Install kiwix-tools (kiwix-serve.exe) or use the Offline Mallards installer."
                 return
 
             kiwix_dir = resolve_dir(self.config["kiwix_dir"])
@@ -918,11 +1130,13 @@ class DuckSearchApp:
             ]
             stderr_tail: collections.deque[str] = collections.deque(maxlen=50)
             try:
-                proc = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                )
+                popen_kwargs: dict[str, Any] = {
+                    "stdout": subprocess.DEVNULL,
+                    "stderr": subprocess.PIPE,
+                }
+                if sys.platform == "win32":
+                    popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                proc = subprocess.Popen(cmd, **popen_kwargs)
                 self.kiwix_proc = proc
                 self.kiwix_running_key = key
                 self._kiwix_enabled_paths = list(enabled_zims)
@@ -1095,6 +1309,8 @@ class DuckSearchApp:
                     "kiwix_dir": self.config["kiwix_dir"],
                     "html_dir": self.config["html_dir"],
                     "vids_dir": self.config.get("vids_dir", DEFAULT_VIDS_DIR),
+                    "ducktube_mode": self.get_ducktube_mode(),
+                    "ducktube_folders": self.get_ducktube_folders(),
                     "reads_dir": self.config.get("reads_dir", DEFAULT_READS_DIR),
                     "theme": self.config.get("theme", "light"),
                     "duplicate_label": self.config.get("duplicate_label", "Show other results with same name"),
@@ -1169,8 +1385,29 @@ class DuckSearchApp:
                         val = dir_defaults[key]
                     self.config[key] = val
 
-            if "vids_dir" in payload:
+            if "ducktube_mode" in payload and payload["ducktube_mode"] in ("simple", "advanced"):
+                self.config["ducktube_mode"] = payload["ducktube_mode"]
+
+            if "ducktube_folders" in payload and isinstance(payload["ducktube_folders"], list):
+                cleaned_folders: list[dict[str, str]] = []
+                for item in payload["ducktube_folders"]:
+                    if not isinstance(item, dict):
+                        continue
+                    path = str(item.get("path") or "").strip()
+                    label = str(item.get("label") or "").strip()
+                    if not path:
+                        continue
+                    if not label:
+                        label = Path(path).name or "Video"
+                    cleaned_folders.append({"label": label, "path": path})
+                cleaned_folders.sort(key=lambda x: resolution_sort_key(x["label"]))
+                self.config["ducktube_folders"] = cleaned_folders
+
+            if "vids_dir" in payload or "ducktube_mode" in payload or "ducktube_folders" in payload:
                 self.ensure_vids_dirs()
+                self._ducktube_folder_map = {
+                    item["id"]: resolve_dir(item["path"]) for item in self.get_ducktube_folders()
+                }
             if "reads_dir" in payload:
                 self.ensure_reads_dir()
 
@@ -1941,7 +2178,10 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _serve_file(self, base_dir: Path, rel_path: str) -> None:
         target = (base_dir / rel_path).resolve()
@@ -1967,7 +2207,10 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype or "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _serve_media_range(self, base_dir: Path, rel_path: str) -> None:
         target = (base_dir / rel_path).resolve()
@@ -2071,6 +2314,10 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             if bucket == "_root":
                 self._serve_media_range(vids_dir, filename)
                 return
+            folder_map = APP.get_ducktube_folder_map()
+            if bucket in folder_map:
+                self._serve_media_range(folder_map[bucket], filename)
+                return
             if bucket in DUCKTUBE_RESOLUTIONS:
                 self._serve_media_range(vids_dir / bucket, filename)
                 return
@@ -2151,7 +2398,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path in ("/api/config", "/api/wallpaper", "/api/ai/chat") and self._is_blocked_html_referer():
+        if parsed.path in ("/api/config", "/api/wallpaper", "/api/ai/chat", "/api/pick-folder") and self._is_blocked_html_referer():
             self._send_json({"error": "Forbidden from local HTML app."}, status=403)
             return
 
@@ -2195,6 +2442,31 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, status=400)
                 return
             self._send_json(state)
+            return
+
+        if parsed.path == "/api/pick-folder":
+            length = self._read_content_length()
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                payload = {}
+            initial_dir = str(payload.get("initial_dir") or "").strip() if isinstance(payload, dict) else ""
+            title = str(payload.get("title") or "Select Folder").strip() if isinstance(payload, dict) else "Select Folder"
+            try:
+                selected = pick_folder_dialog(initial_dir=initial_dir, title=title)
+            except RuntimeError as exc:
+                self._send_json({"error": str(exc)}, status=501)
+                return
+            except Exception as exc:
+                self._send_json({"error": f"Could not open folder picker: {exc}"}, status=500)
+                return
+            if not selected:
+                self._send_json({"path": "", "cancelled": True})
+                return
+            self._send_json({"path": str(Path(selected)), "cancelled": False})
             return
 
         if parsed.path == "/api/ai/chat":
@@ -2417,12 +2689,19 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         self.send_error(404, "Not found")
 
 
-def main() -> None:
+def main(open_browser: bool | None = None) -> None:
     port = int(APP.config.get("port", 8080))
+    url = f"http://127.0.0.1:{port}"
     server = ThreadingHTTPServer(("127.0.0.1", port), DuckRequestHandler)
-    print(f"Offline Mallards running at http://127.0.0.1:{port}")
+    APP.start()
+    print(f"Offline Mallards running at {url}")
+    print(f"Data folder: {DATA_DIR}")
     if APP.kiwix_error:
         print(f"[kiwix] {APP.kiwix_error}")
+
+    should_open = open_browser if open_browser is not None else (IS_FROZEN or "--open-browser" in sys.argv)
+    if should_open:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
 
     def handle_sig(signum: int, frame: Any) -> None:
         sys.exit(0)

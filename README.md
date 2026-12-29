@@ -20,7 +20,8 @@ When i was going to build it i ran into a wall sure i can code python and some h
 
 - **Unified Local Search (`html_files/` + Kiwix + DuckTube + Little Reads):** Drop multi-file HTML projects or games into subfolders under `html_files/` (underscores and hyphens become spaces, e.g., `duck_soccer/` becomes **Duck Soccer**). Offline Mallards also discovers `.zim` files in your configured Kiwix folder (managing a local `kiwix-serve` process automatically), DuckTube videos in `vids/`, and Little Reads files in `reads/`.
 - **Source Hierarchy & Deduplication:** Reorder sources in Settings. When multiple sources contain a result with the same name, only the highest-priority copy is shown by default, with an expandable toggle underneath to view lower-priority matches.
-- **DuckTube (Offline Video Player):** Accessible via `/ducktube`, the DuckTube button, or `ducktube.com`. Auto-creates `vids/360p/`, `vids/480p/`, and `vids/720p/` (configurable in Settings), tracks total and per-resolution storage in GB, streams with HTTP `206` byte-range seeking, supports matching thumbnails (`.jpg`, `.jpeg`, `.png`, `.webp`), and switches resolutions when filenames match across folders. Supported containers: `.mp4`, `.webm`, `.mkv`, `.mov`, `.m4v`, `.ogv` (actual playback depends on browser codec support).
+- **DuckTube (Offline Video Player):** Accessible via `/ducktube`, the DuckTube button, or `ducktube.com`. Choose **Simple mode** (one folder—just drop videos in and watch) or **Advanced mode** (add custom resolution folders like `360p`, `480p`, `720p`, `1080p`, `4K`). Videos with the same filename across 2+ Advanced folders automatically get a **YouTube-style quality menu**! Tracks total and per-resolution storage in GB, streams with HTTP `206` byte-range seeking, and supports matching thumbnails (`.jpg`, `.jpeg`, `.png`, `.webp`). Supported containers: `.mp4`, `.webm`, `.mkv`, `.mov`, `.m4v`, `.ogv` (actual playback depends on browser codec support).
+- **Native Folder Picker:** Every folder path in Settings includes a **Browse…** button—no manual path copy/pasting needed.
 - **Little Reads (Offline Reader):** Accessible via `/littlereads`, the Little Reads button, or `littlereads.com`. Auto-creates `reads/` (configurable in Settings) and supports PDFs, Markdown (`.md`, `.markdown`), plain text/notes (`.txt`, `.log`, `.csv`, `.json`), sandboxed HTML documents, and images/comics (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.svg`). Subfolders become shelves, matching images act as covers, and text/markdown include font size, line-wrap, and Paper/Sepia/Dark reading modes.
 - **URL-Style Shortcuts:** Type `<folder>.com` (e.g., `duck_soccer.com`, `ducktube.com`, `littlereads.com`) to launch an app directly, `<video>.watch` (e.g., `funny-soccer-ducks.watch`) for a DuckTube video, `<file>.read` (e.g., `my_book.read`) for a Little Reads file, or `<topic>.wiki` (e.g., `duck.wiki`) to open the Wiki Picker. All four endings are customizable in **Settings → Custom Shortcut Extensions** (letters/numbers only, no spaces or duplicates). Note: `.watch` and `.read` require `-` or `_` instead of spaces, while normal search treats `-` and `_` as spaces.
 - **Ollama AI Mode (Optional):** Enable in Settings to add an **AI Mode** button to the search bar. Chat with local Ollama models featuring collapsible Thinking blocks, offline search grounded in a selected Kiwix `.zim` archive (with query planning, clickable source cards, and inline `[1]` citations), offline KaTeX math rendering (switchable between LaTeX and Readable Unicode under **Settings → AI Mode → Advanced mode**), and live in-chat toggles for Thinking, Web Search, Kiwix source, and model.
@@ -36,6 +37,19 @@ When i was going to build it i ran into a wall sure i can code python and some h
 
 ## How to Use
 
+### Easy Install (Windows Installer)
+1. Run `OfflineMallards-Setup.exe` from Releases (no Python or `kiwix-serve` install required).
+2. Launch **Offline Mallards** from the Start Menu or Desktop shortcut. It automatically opens in your browser and adds a system tray icon (**Open Offline Mallards**, **Open My Folder**, **Quit**).
+3. Your personal library lives in `Documents\OfflineMallards\` (`html_files/`, `vids/`, `reads/`, `wallpapers/`, `config.json`), so updates never wipe your files.
+
+### Building the Windows Installer (Developers)
+```powershell
+pip install pyinstaller pystray pillow
+.\packaging\build_installer.ps1 -KiwixZip "C:\path\to\kiwix-tools_win-x86_64.zip"
+```
+Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) so the script also compiles `dist\OfflineMallards-Setup.exe`.
+
+### Run from Source
 1. **Download the source code** from GitHub (either via `git clone` or by downloading and extracting the ZIP).
 2. **Run the launcher script:**
    - **Windows:** Double-click `duck.bat` (make sure `kiwix-serve.exe` is in your `PATH`).

@@ -1891,3 +1891,81 @@ html[data-theme="dark"] .ollama-status-badge.err {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   outline: none;
 }
+
+/* Folder Browse Row & DuckTube Mode Settings */
+.path-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.path-input-row .text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.browse-folder-btn,
+.dt-adv-browse {
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 8px 14px;
+  font-size: 0.85rem;
+}
+
+.dt-mode-panel {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dt-adv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dt-adv-row {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.dt-adv-label {
+  text-align: center;
+  font-weight: 600;
+}
+
+.dt-adv-remove {
+  width: 34px;
+  height: 34px;
+  font-size: 0.9rem;
+  flex-shrink: 0;
+}
+
+.dt-adv-empty {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--border);
+  color: var(--text-muted);
+  font-size: 0.84rem;
+  text-align: center;
+}
+
+.dt-add-folder-btn {
+  align-self: flex-start;
+  padding: 7px 14px;
+  font-size: 0.85rem;
+  margin-top: 2px;
+}
+
+@media (max-width: 560px) {
+  .dt-adv-row {
+    grid-template-columns: 70px minmax(0, 1fr) auto;
+  }
+  .dt-adv-browse {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}

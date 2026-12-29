@@ -1,0 +1,20 @@
+Offline Mallards - Third-Party Notices
+======================================
+
+Offline Mallards is licensed under the GNU General Public License v3.0 (GPLv3).
+See the LICENSE file included with this application.
+
+Bundled Components:
+-------------------
+1. kiwix-serve (from kiwix-tools)
+   License: GNU General Public License v3.0 (GPLv3)
+   Website: https://www.kiwix.org/
+   Source:  https://github.com/kiwix/kiwix-tools
+
+2. Python Standard Library (via PyInstaller)
+   License: Python Software Foundation License (PSF)
+   Website: https://www.python.org/
+
+3. KaTeX (static/katex)
+   License: MIT License
+   Website: https://katex.org/

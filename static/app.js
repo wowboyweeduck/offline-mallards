@@ -71,6 +71,14 @@
   const htmlDirInput = $("htmlDirInput");
   const vidsDirInput = $("vidsDirInput");
   const readsDirInput = $("readsDirInput");
+  const dtModeSimpleBtn = $("dtModeSimpleBtn");
+  const dtModeAdvancedBtn = $("dtModeAdvancedBtn");
+  const dtSimplePanel = $("dtSimplePanel");
+  const dtAdvancedPanel = $("dtAdvancedPanel");
+  const dtAdvancedFoldersList = $("dtAdvancedFoldersList");
+  const dtAddFolderBtn = $("dtAddFolderBtn");
+  let draftDuckTubeMode = "simple";
+  let draftDuckTubeFolders = [];
   const duplicateLabelInput = $("duplicateLabelInput");
   const extHtmlInput = $("extHtmlInput");
   const extWikiInput = $("extWikiInput");
@@ -151,9 +159,12 @@
   }
 
   function escapeHtml(str) {
-    const div = document.createElement("div");
-    div.textContent = str == null ? "" : String(str);
-    return div.innerHTML;
+    return (str == null ? "" : String(str))
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   let currentView = "home";
@@ -387,7 +398,7 @@
       resultsList.innerHTML = `
         <div class="empty-state">
           <p>No DuckTube video matched <strong>${escapeHtml(data.raw)}</strong>.</p>
-          <p style="margin-top:8px;font-size:0.86rem;">Put a video inside <code>vids/360p/</code>, <code>480p/</code>, or <code>720p/</code> (use <code>-</code> or <code>_</code> instead of spaces with <code>.${escapeHtml(wExt)}</code>).</p>
+          <p style="margin-top:8px;font-size:0.86rem;">Put a video inside your DuckTube folder (use <code>-</code> or <code>_</code> instead of spaces with <code>.${escapeHtml(wExt)}</code>).</p>
           <button type="button" id="fallbackSearchBtn" class="secondary-btn" style="margin-top:14px;">Search for "${escapeHtml(data.term)}" instead</button>
         </div>`;
       $("fallbackSearchBtn").addEventListener("click", () => runRegularSearch(data.term, true));
@@ -1404,6 +1415,11 @@
     htmlDirInput.value = appState.config.html_dir;
     vidsDirInput.value = appState.config.vids_dir || "";
     if (readsDirInput) readsDirInput.value = appState.config.reads_dir || "";
+    draftDuckTubeMode = appState.config.ducktube_mode === "advanced" ? "advanced" : "simple";
+    draftDuckTubeFolders = Array.isArray(appState.config.ducktube_folders)
+      ? appState.config.ducktube_folders.map((f) => ({ label: f.label || "", path: f.path || "" }))
+      : [];
+    renderDuckTubeModeUI();
     duplicateLabelInput.value = appState.config.duplicate_label;
     const exts = getShortcutExts();
     if (extHtmlInput) extHtmlInput.value = exts.html;
@@ -1474,11 +1490,22 @@
         seenExts[v] = k;
       }
 
+      const cleanedDtFolders = draftDuckTubeFolders
+        .map((f) => ({ label: (f.label || "").trim(), path: (f.path || "").trim() }))
+        .filter((f) => f.path);
+
+      if (draftDuckTubeMode === "advanced" && !cleanedDtFolders.length) {
+        showToast("Add at least one resolution folder in Advanced mode (or switch to Simple mode).");
+        return;
+      }
+
       const payload = {
         theme: draftTheme,
         kiwix_dir: kiwixDirInput.value.trim(),
         html_dir: htmlDirInput.value.trim(),
         vids_dir: vidsDirInput.value.trim(),
+        ducktube_mode: draftDuckTubeMode,
+        ducktube_folders: cleanedDtFolders,
         reads_dir: readsDirInput ? readsDirInput.value.trim() : "",
         duplicate_label: duplicateLabelInput.value.trim(),
         shortcut_exts: shortcutExts,
@@ -1631,6 +1658,123 @@
     aiChatInput.style.height = "auto";
     sendAiPrompt(val);
   });
+  async function pickFolderIntoInput(inputEl, title, triggerBtn) {
+    if (!inputEl) return;
+    const origText = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "Opening…";
+    }
+    try {
+      const res = await fetch("/api/pick-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          initial_dir: inputEl.value.trim(),
+          title: title || "Select Folder",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data?.error || "Folder picker unavailable — you can paste a path directly.");
+        return;
+      }
+      if (!data.cancelled && data.path) {
+        inputEl.value = data.path;
+        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    } catch {
+      showToast("Could not open folder picker — you can paste a path directly.");
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origText;
+      }
+    }
+  }
+
+  function renderDuckTubeModeUI() {
+    const isAdv = draftDuckTubeMode === "advanced";
+    if (dtModeSimpleBtn) dtModeSimpleBtn.classList.toggle("active", !isAdv);
+    if (dtModeAdvancedBtn) dtModeAdvancedBtn.classList.toggle("active", isAdv);
+    if (dtSimplePanel) dtSimplePanel.classList.toggle("hidden", isAdv);
+    if (dtAdvancedPanel) dtAdvancedPanel.classList.toggle("hidden", !isAdv);
+    renderDraftDuckTubeFolders();
+  }
+
+  function renderDraftDuckTubeFolders() {
+    if (!dtAdvancedFoldersList) return;
+    if (!draftDuckTubeFolders.length) {
+      dtAdvancedFoldersList.innerHTML = `<div class="dt-adv-empty">No resolution folders added yet. Click <strong>+ Add Resolution Folder</strong> below.</div>`;
+      return;
+    }
+    dtAdvancedFoldersList.innerHTML = draftDuckTubeFolders
+      .map(
+        (f, idx) => `
+        <div class="dt-adv-row" data-idx="${idx}">
+          <input type="text" class="text-input dt-adv-label" placeholder="720p" value="${escapeHtml(f.label || "")}" aria-label="Resolution label" />
+          <input type="text" class="text-input dt-adv-path" placeholder="Folder path" value="${escapeHtml(f.path || "")}" aria-label="Folder path" />
+          <button type="button" class="secondary-btn dt-adv-browse">Browse…</button>
+          <button type="button" class="icon-btn dt-adv-remove" title="Remove folder" aria-label="Remove folder">✕</button>
+        </div>`
+      )
+      .join("");
+
+    dtAdvancedFoldersList.querySelectorAll(".dt-adv-row").forEach((row) => {
+      const idx = Number(row.dataset.idx);
+      const labelEl = row.querySelector(".dt-adv-label");
+      const pathEl = row.querySelector(".dt-adv-path");
+      const browseBtn = row.querySelector(".dt-adv-browse");
+      const removeBtn = row.querySelector(".dt-adv-remove");
+
+      labelEl.addEventListener("input", () => {
+        if (draftDuckTubeFolders[idx]) draftDuckTubeFolders[idx].label = labelEl.value;
+      });
+      pathEl.addEventListener("input", () => {
+        if (draftDuckTubeFolders[idx]) draftDuckTubeFolders[idx].path = pathEl.value;
+      });
+      browseBtn.addEventListener("click", () => {
+        pickFolderIntoInput(pathEl, `Choose folder for ${labelEl.value.trim() || "videos"}`, browseBtn);
+      });
+      removeBtn.addEventListener("click", () => {
+        draftDuckTubeFolders.splice(idx, 1);
+        renderDraftDuckTubeFolders();
+      });
+    });
+  }
+
+  document.querySelectorAll(".browse-folder-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = $(btn.dataset.target);
+      pickFolderIntoInput(target, btn.dataset.title || "Select Folder", btn);
+    });
+  });
+
+  if (dtModeSimpleBtn) {
+    dtModeSimpleBtn.addEventListener("click", () => {
+      draftDuckTubeMode = "simple";
+      renderDuckTubeModeUI();
+    });
+  }
+  if (dtModeAdvancedBtn) {
+    dtModeAdvancedBtn.addEventListener("click", () => {
+      draftDuckTubeMode = "advanced";
+      if (!draftDuckTubeFolders.length) {
+        draftDuckTubeFolders.push({ label: "720p", path: vidsDirInput.value.trim() || "" });
+      }
+      renderDuckTubeModeUI();
+    });
+  }
+  if (dtAddFolderBtn) {
+    dtAddFolderBtn.addEventListener("click", () => {
+      const used = new Set(draftDuckTubeFolders.map((f) => (f.label || "").trim().toLowerCase()));
+      const suggestions = ["360p", "480p", "720p", "1080p", "1440p", "4K"];
+      const nextLabel = suggestions.find((s) => !used.has(s.toLowerCase())) || "";
+      draftDuckTubeFolders.push({ label: nextLabel, path: "" });
+      renderDraftDuckTubeFolders();
+    });
+  }
+
   $("closeSettingsBtn").addEventListener("click", closeSettings);
   $("cancelSettingsBtn").addEventListener("click", closeSettings);
   $("saveSettingsBtn").addEventListener("click", saveSettings);

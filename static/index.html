@@ -243,25 +243,55 @@
 
         <div class="setting-row">
           <label for="kiwixDirInput">Kiwix Folder Path (.zim files)</label>
-          <input id="kiwixDirInput" type="text" class="text-input" placeholder="/home/user/.local/share/kiwix-desktop" />
+          <div class="path-input-row">
+            <input id="kiwixDirInput" type="text" class="text-input" placeholder="/home/user/.local/share/kiwix-desktop" />
+            <button type="button" class="secondary-btn browse-folder-btn" data-target="kiwixDirInput" data-title="Choose Kiwix Folder (.zim files)">Browse…</button>
+          </div>
           <p class="setting-help">Offline Mallards automatically discovers all <code>.zim</code> files in this folder.</p>
         </div>
 
         <div class="setting-row">
           <label for="htmlDirInput">HTML Files Folder Path</label>
-          <input id="htmlDirInput" type="text" class="text-input" placeholder="./html_files" />
+          <div class="path-input-row">
+            <input id="htmlDirInput" type="text" class="text-input" placeholder="./html_files" />
+            <button type="button" class="secondary-btn browse-folder-btn" data-target="htmlDirInput" data-title="Choose HTML Files Folder">Browse…</button>
+          </div>
           <p class="setting-help">Each subfolder becomes a searchable result (underscores turn into spaces, e.g. <code>duck_soccer</code> → Duck Soccer).</p>
         </div>
 
         <div class="setting-row">
-          <label for="vidsDirInput">DuckTube Videos Folder Path</label>
-          <input id="vidsDirInput" type="text" class="text-input" placeholder="./vids" />
-          <p class="setting-help">Automatically creates <code>360p/</code>, <code>480p/</code>, and <code>720p/</code> subfolders inside and tracks total GB used.</p>
+          <div class="ext-header-row">
+            <div>
+              <label>DuckTube Video Folders</label>
+              <p class="setting-help">Use <strong>Simple</strong> for one easy folder, or <strong>Advanced</strong> to add folders by resolution.</p>
+            </div>
+            <div class="theme-segmented" role="tablist" aria-label="DuckTube folder mode">
+              <button type="button" id="dtModeSimpleBtn" class="seg-btn">Simple</button>
+              <button type="button" id="dtModeAdvancedBtn" class="seg-btn">Advanced</button>
+            </div>
+          </div>
+
+          <div id="dtSimplePanel" class="dt-mode-panel">
+            <div class="path-input-row">
+              <input id="vidsDirInput" type="text" class="text-input" placeholder="./vids" />
+              <button type="button" class="secondary-btn browse-folder-btn" data-target="vidsDirInput" data-title="Choose DuckTube Videos Folder">Browse…</button>
+            </div>
+            <p class="setting-help">Just drop your video files inside this folder and watch them right away.</p>
+          </div>
+
+          <div id="dtAdvancedPanel" class="dt-mode-panel hidden">
+            <div id="dtAdvancedFoldersList" class="dt-adv-list"></div>
+            <button type="button" id="dtAddFolderBtn" class="secondary-btn dt-add-folder-btn">+ Add Resolution Folder</button>
+            <p class="setting-help">Put videos with the <strong>same filename</strong> in 2+ folders (e.g. <code>480p</code> and <code>1080p</code>) to get a YouTube-style quality switcher.</p>
+          </div>
         </div>
 
         <div class="setting-row">
           <label for="readsDirInput">Little Reads Folder Path</label>
-          <input id="readsDirInput" type="text" class="text-input" placeholder="./reads" />
+          <div class="path-input-row">
+            <input id="readsDirInput" type="text" class="text-input" placeholder="./reads" />
+            <button type="button" class="secondary-btn browse-folder-btn" data-target="readsDirInput" data-title="Choose Little Reads Folder">Browse…</button>
+          </div>
           <p class="setting-help">Drop PDFs, markdown, text notes, HTML docs, or images inside. Subfolders automatically become shelves.</p>
         </div>
 

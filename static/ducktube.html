@@ -39,21 +39,12 @@
       <div class="dt-storage-top">
         <div>
           <strong id="dtStorageHeadline">0.00 GB used</strong>
-          <span id="dtStorageSub" class="dt-muted"> · 0 videos across 360p / 480p / 720p</span>
+          <span id="dtStorageSub" class="dt-muted"> · 0 videos</span>
         </div>
         <span id="dtVidsPath" class="dt-path-label"></span>
       </div>
-      <div class="dt-res-chips" id="dtResChips">
-        <button type="button" class="dt-chip active" data-res="all">All</button>
-        <button type="button" class="dt-chip" data-res="360p">360p · 0.00 GB</button>
-        <button type="button" class="dt-chip" data-res="480p">480p · 0.00 GB</button>
-        <button type="button" class="dt-chip" data-res="720p">720p · 0.00 GB</button>
-      </div>
-      <div class="dt-storage-bar" aria-hidden="true">
-        <div id="dtBar360" class="dt-bar-seg res-360"></div>
-        <div id="dtBar480" class="dt-bar-seg res-480"></div>
-        <div id="dtBar720" class="dt-bar-seg res-720"></div>
-      </div>
+      <div class="dt-res-chips" id="dtResChips"></div>
+      <div class="dt-storage-bar" id="dtStorageBar" aria-hidden="true"></div>
     </section>
 
     <!-- Watch View -->
@@ -65,9 +56,13 @@
         <div class="dt-watch-meta">
           <h1 id="dtWatchTitle" class="dt-watch-title"></h1>
           <div class="dt-watch-controls">
-            <div class="dt-quality-row">
-              <span class="dt-muted">Quality:</span>
-              <div id="dtQualityBtns" class="dt-quality-btns"></div>
+            <div class="dt-quality-wrap" id="dtQualityWrap">
+              <button type="button" id="dtQualityMenuBtn" class="dt-quality-trigger" aria-haspopup="menu" aria-expanded="false">
+                <span class="dt-gear-icon" aria-hidden="true">⚙</span>
+                <span id="dtQualityLabel">Quality</span>
+                <span class="dt-caret" aria-hidden="true">▾</span>
+              </button>
+              <div id="dtQualityMenu" class="dt-quality-menu hidden" role="menu"></div>
             </div>
             <span id="dtWatchSize" class="dt-muted"></span>
           </div>
@@ -85,9 +80,9 @@
       <div id="dtVideoGrid" class="dt-video-grid"></div>
       <div id="dtEmptyState" class="dt-empty-state hidden">
         <h2>No videos yet</h2>
-        <p>Drop video files into any of the resolution folders below, then press <strong>↻ Refresh</strong>:</p>
+        <p id="dtEmptyHint">Drop video files into the folder below, then press <strong>↻ Refresh</strong>:</p>
         <div id="dtFolderHints" class="dt-folder-hints"></div>
-        <p class="dt-muted" style="margin-top:12px;">Supported formats: <code>.mp4</code>, <code>.webm</code>, <code>.mkv</code>, <code>.mov</code>, <code>.m4v</code>, <code>.ogv</code>. Put matching filenames in multiple folders to get a quality switcher!</p>
+        <p class="dt-muted" style="margin-top:12px;">Supported formats: <code>.mp4</code>, <code>.webm</code>, <code>.mkv</code>, <code>.mov</code>, <code>.m4v</code>, <code>.ogv</code>. In <strong>Advanced</strong> mode (Settings ⚙), matching filenames across multiple folders unlock the quality switcher!</p>
       </div>
     </section>
   </main>

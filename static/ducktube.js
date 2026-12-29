@@ -10,20 +10,24 @@
   const dtStorageSub = $("dtStorageSub");
   const dtVidsPath = $("dtVidsPath");
   const dtResChips = $("dtResChips");
-  const dtBar360 = $("dtBar360");
-  const dtBar480 = $("dtBar480");
-  const dtBar720 = $("dtBar720");
+  const dtStorageBar = $("dtStorageBar");
   const dtWatchView = $("dtWatchView");
   const dtVideoPlayer = $("dtVideoPlayer");
   const dtWatchTitle = $("dtWatchTitle");
-  const dtQualityBtns = $("dtQualityBtns");
+  const dtQualityWrap = $("dtQualityWrap");
+  const dtQualityMenuBtn = $("dtQualityMenuBtn");
+  const dtQualityLabel = $("dtQualityLabel");
+  const dtQualityMenu = $("dtQualityMenu");
   const dtWatchSize = $("dtWatchSize");
   const dtWatchFile = $("dtWatchFile");
   const dtUpNextList = $("dtUpNextList");
   const dtVideoGrid = $("dtVideoGrid");
   const dtEmptyState = $("dtEmptyState");
+  const dtEmptyHint = $("dtEmptyHint");
   const dtFolderHints = $("dtFolderHints");
   const dtBrand = $("dtBrand");
+
+  const SEG_COLORS = ["#3b82f6", "#8b5cf6", "#e11d48", "#10b981", "#f59e0b", "#06b6d4", "#ec4899"];
 
   let dtData = null;
   let activeResFilter = "all";
@@ -40,9 +44,12 @@
   }
 
   function escapeHtml(str) {
-    const div = document.createElement("div");
-    div.textContent = str == null ? "" : String(str);
-    return div.innerHTML;
+    return (str == null ? "" : String(str))
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function thumbHtml(video) {
@@ -52,34 +59,62 @@
     return `<span class="dt-thumb-play">▶</span>`;
   }
 
-  function renderStorage(storage, vidsDir) {
+  function renderStorage(storage, vidsDir, mode, folders) {
+    const isAdv = mode === "advanced";
+    const resOrder = Array.isArray(storage.res_order) ? storage.res_order : Object.keys(storage.resolutions || {});
+    const res = storage.resolutions || {};
+
     dtTotalStoragePill.textContent = `${storage.total_gb_label} used`;
     dtStorageHeadline.textContent = `${storage.total_gb_label} used`;
     const vidWord = storage.total_videos === 1 ? "video" : "videos";
-    dtStorageSub.textContent = ` · ${storage.total_videos} ${vidWord} across 360p / 480p / 720p`;
-    dtVidsPath.textContent = vidsDir;
+    if (isAdv && resOrder.length) {
+      dtStorageSub.textContent = ` · ${storage.total_videos} ${vidWord} across ${resOrder.join(" / ")}`;
+      dtVidsPath.textContent = `${resOrder.length} folder${resOrder.length === 1 ? "" : "s"} (Advanced)`;
+    } else {
+      dtStorageSub.textContent = ` · ${storage.total_videos} ${vidWord}`;
+      dtVidsPath.textContent = vidsDir;
+    }
 
-    const total = storage.total_bytes || 0;
-    const res = storage.resolutions || {};
-    const pct = (b) => (total > 0 ? ((b / total) * 100).toFixed(2) + "%" : "0%");
+    if (isAdv && resOrder.length) {
+      dtResChips.classList.remove("hidden");
+      dtStorageBar.classList.remove("hidden");
 
-    dtBar360.style.width = pct(res["360p"]?.bytes || 0);
-    dtBar480.style.width = pct(res["480p"]?.bytes || 0);
-    dtBar720.style.width = pct(res["720p"]?.bytes || 0);
+      const total = storage.total_bytes || 0;
+      const pct = (b) => (total > 0 ? ((b / total) * 100).toFixed(2) + "%" : "0%");
 
-    dtResChips.querySelectorAll(".dt-chip").forEach((btn) => {
-      const r = btn.dataset.res;
-      if (r === "all") {
-        btn.textContent = `All (${storage.total_videos})`;
-      } else if (res[r]) {
-        btn.textContent = `${r} · ${res[r].gb_label} (${res[r].count})`;
+      dtResChips.innerHTML = [
+        `<button type="button" class="dt-chip${activeResFilter === "all" ? " active" : ""}" data-res="all">All (${storage.total_videos})</button>`,
+        ...resOrder.map((r) => {
+          const info = res[r] || { gb_label: "0.00 GB", count: 0 };
+          return `<button type="button" class="dt-chip${activeResFilter === r ? " active" : ""}" data-res="${escapeHtml(r)}">${escapeHtml(r)} · ${escapeHtml(info.gb_label)} (${info.count})</button>`;
+        }),
+      ].join("");
+
+      dtStorageBar.innerHTML = resOrder
+        .map((r, i) => {
+          const color = SEG_COLORS[i % SEG_COLORS.length];
+          const w = pct(res[r]?.bytes || 0);
+          return `<div class="dt-bar-seg" style="width:${w};background:${color};" title="${escapeHtml(r)}: ${escapeHtml(res[r]?.gb_label || "0.00 GB")}"></div>`;
+        })
+        .join("");
+
+      if (dtEmptyHint) {
+        dtEmptyHint.innerHTML = `Drop video files into any of your resolution folders below, then press <strong>↻ Refresh</strong>:`;
       }
-      btn.classList.toggle("active", r === activeResFilter);
-    });
-
-    dtFolderHints.innerHTML = ["360p", "480p", "720p"]
-      .map((r) => `<span class="dt-folder-pill">${escapeHtml(res[r]?.folder || `${vidsDir}/${r}`)}</span>`)
-      .join("");
+      dtFolderHints.innerHTML = (folders && folders.length ? folders : resOrder.map((r) => ({ label: r, path: res[r]?.folder || r })))
+        .map((f) => `<span class="dt-folder-pill">${escapeHtml(f.label)}: ${escapeHtml(f.path)}</span>`)
+        .join("");
+    } else {
+      activeResFilter = "all";
+      dtResChips.classList.add("hidden");
+      dtStorageBar.classList.add("hidden");
+      dtResChips.innerHTML = "";
+      dtStorageBar.innerHTML = "";
+      if (dtEmptyHint) {
+        dtEmptyHint.innerHTML = `Drop video files into the folder below, then press <strong>↻ Refresh</strong>:`;
+      }
+      dtFolderHints.innerHTML = `<span class="dt-folder-pill">${escapeHtml(vidsDir)}</span>`;
+    }
   }
 
   function getFilteredVideos() {
@@ -98,9 +133,12 @@
     dtEmptyState.classList.add("hidden");
     dtVideoGrid.innerHTML = videos
       .map((v) => {
-        const badges = v.available_resolutions
-          .map((r) => `<span class="dt-res-badge">${escapeHtml(r)}</span>`)
-          .join("");
+        const showBadges = dtData.mode === "advanced" || v.available_resolutions.length > 1;
+        const badges = showBadges
+          ? v.available_resolutions
+              .map((r) => `<span class="dt-res-badge">${escapeHtml(r)}</span>`)
+              .join("")
+          : "";
         return `
           <article class="dt-card" data-vid-id="${escapeHtml(v.id)}">
             <div class="dt-thumb">
@@ -131,7 +169,7 @@
           <div class="dt-thumb">${thumbHtml(v)}</div>
           <div>
             <div class="dt-upnext-title">${escapeHtml(v.title)}</div>
-            <div class="dt-card-meta">${escapeHtml(v.available_resolutions.join(" · "))}</div>
+            <div class="dt-card-meta">${escapeHtml(dtData.mode === "advanced" || v.available_resolutions.length > 1 ? v.available_resolutions.join(" · ") : v.total_size_label)}</div>
           </div>
         </div>`)
       .join("");
@@ -169,11 +207,18 @@
     const qInfo = currentVideo.qualities[res];
     dtVideoPlayer.src = qInfo.url;
     dtWatchSize.textContent = `${qInfo.gb_label} (${qInfo.size_label})`;
-    dtWatchFile.textContent = `${res}/${qInfo.filename}`;
+    dtWatchFile.textContent = dtData?.mode === "advanced" ? `${res} / ${qInfo.filename}` : qInfo.filename;
 
-    dtQualityBtns.querySelectorAll(".dt-quality-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.res === res);
-    });
+    if (dtQualityLabel) dtQualityLabel.textContent = res;
+    if (dtQualityMenu) {
+      dtQualityMenu.querySelectorAll(".dt-quality-option").forEach((opt) => {
+        const active = opt.dataset.res === res;
+        opt.classList.toggle("active", active);
+        const check = opt.querySelector(".dt-q-check");
+        if (check) check.textContent = active ? "✓" : "";
+      });
+    }
+    closeQualityMenu();
 
     const onLoaded = () => {
       clearPendingQualityListener();
@@ -192,13 +237,44 @@
     dtVideoPlayer.addEventListener("loadedmetadata", onLoaded);
   }
 
-  function renderQualityButtons(video) {
-    dtQualityBtns.innerHTML = video.available_resolutions
-      .map((r) => `<button type="button" class="dt-quality-btn${r === currentQuality ? " active" : ""}" data-res="${escapeHtml(r)}">${escapeHtml(r)}</button>`)
-      .join("");
+  function closeQualityMenu() {
+    if (!dtQualityMenu || !dtQualityMenuBtn) return;
+    dtQualityMenu.classList.add("hidden");
+    dtQualityMenuBtn.setAttribute("aria-expanded", "false");
+  }
 
-    dtQualityBtns.querySelectorAll(".dt-quality-btn").forEach((btn) => {
-      btn.addEventListener("click", () => switchQuality(btn.dataset.res, true));
+  function renderQualityButtons(video) {
+    if (!dtQualityWrap || !dtQualityMenu || !dtQualityLabel) return;
+    const list = video.available_resolutions || [];
+    if (list.length < 2) {
+      dtQualityWrap.classList.add("hidden");
+      closeQualityMenu();
+      return;
+    }
+    dtQualityWrap.classList.remove("hidden");
+    dtQualityLabel.textContent = currentQuality || video.default_resolution || list[list.length - 1];
+    // Highest quality first, just like YouTube
+    const ordered = [...list].reverse();
+    dtQualityMenu.innerHTML =
+      `<div class="dt-quality-menu-header">Quality</div>` +
+      ordered
+        .map((r) => {
+          const info = video.qualities[r] || {};
+          const active = r === currentQuality;
+          return `
+            <button type="button" class="dt-quality-option${active ? " active" : ""}" data-res="${escapeHtml(r)}" role="menuitemradio" aria-checked="${active ? "true" : "false"}">
+              <span class="dt-q-check">${active ? "✓" : ""}</span>
+              <span class="dt-q-label">${escapeHtml(r)}</span>
+              <span class="dt-q-size">${escapeHtml(info.size_label || "")}</span>
+            </button>`;
+        })
+        .join("");
+
+    dtQualityMenu.querySelectorAll(".dt-quality-option").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        switchQuality(btn.dataset.res, true);
+      });
     });
   }
 
@@ -243,7 +319,7 @@
       dtEmptyState.classList.remove("hidden");
       return;
     }
-    renderStorage(dtData.storage, dtData.vids_dir);
+    renderStorage(dtData.storage, dtData.vids_dir, dtData.mode, dtData.folders);
     renderGrid();
     if (currentVideo) {
       const stillExists = dtData.videos.find((v) => v.id === currentVideo.id);
@@ -276,12 +352,29 @@
     loadVideos("");
   });
 
+  if (dtQualityMenuBtn) {
+    dtQualityMenuBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = dtQualityMenu.classList.contains("hidden");
+      dtQualityMenu.classList.toggle("hidden", !willOpen);
+      dtQualityMenuBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+  }
+  document.addEventListener("click", (e) => {
+    if (dtQualityWrap && !dtQualityWrap.contains(e.target)) {
+      closeQualityMenu();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeQualityMenu();
+  });
+
   dtResChips.addEventListener("click", (e) => {
     const chip = e.target.closest(".dt-chip");
     if (!chip) return;
     activeResFilter = chip.dataset.res;
     if (dtData) {
-      renderStorage(dtData.storage, dtData.vids_dir);
+      renderStorage(dtData.storage, dtData.vids_dir, dtData.mode, dtData.folders);
       renderGrid();
       if (currentVideo) renderUpNext();
     }
