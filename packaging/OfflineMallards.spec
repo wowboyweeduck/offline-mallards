@@ -16,6 +16,8 @@ datas = [
     (str(ROOT / "LICENSE"), "."),
     (str(ROOT / "packaging" / "THIRD_PARTY_NOTICES.txt"), "."),
 ]
+if (ROOT / "audio").is_dir():
+    datas.append((str(ROOT / "audio"), "audio"))
 
 binaries = []
 if VENDOR_BIN.is_dir():

@@ -40,6 +40,9 @@
       <a href="/maps" id="duckmapsNavBtn" class="ghost-btn" title="Open DuckMaps offline maps" style="text-decoration:none;">
         🗺️ DuckMaps
       </a>
+      <a href="/duckaudios" id="duckaudiosNavBtn" class="ghost-btn" title="Open DuckAudios offline audio player" style="text-decoration:none;">
+        🎵 DuckAudios
+      </a>
       <button id="browseBtn" class="ghost-btn" title="Browse HTML apps and Kiwix files">
         Browse
       </button>
@@ -85,6 +88,7 @@
           <a href="/ducktube" class="secondary-btn" style="text-decoration:none;">▶ DuckTube</a>
           <a href="/littlereads" class="secondary-btn" style="text-decoration:none;">📖 Little Reads</a>
           <a href="/maps" class="secondary-btn" style="text-decoration:none;">🗺️ DuckMaps</a>
+          <a href="/duckaudios" class="secondary-btn" style="text-decoration:none;">🎵 DuckAudios</a>
         </div>
         <p id="statusLine" class="status-line"></p>
       </div>
@@ -309,6 +313,15 @@
         </div>
 
         <div class="setting-row">
+          <label for="audioDirInput">DuckAudios Folder Path</label>
+          <div class="path-input-row">
+            <input id="audioDirInput" type="text" class="text-input" placeholder="./audio" />
+            <button type="button" class="secondary-btn browse-folder-btn" data-target="audioDirInput" data-title="Choose DuckAudios Folder">Browse…</button>
+          </div>
+          <p class="setting-help">Drop audio files (<code>.mp3</code>, <code>.wav</code>, <code>.flac</code>, <code>.ogg</code>, <code>.m4a</code>, etc.) inside. Subfolders automatically become albums.</p>
+        </div>
+
+        <div class="setting-row">
           <label for="duplicateLabelInput">Same-Name Results Button Text</label>
           <input id="duplicateLabelInput" type="text" class="text-input" placeholder="Show other results with same name" />
         </div>
@@ -341,6 +354,10 @@
             <label class="ext-field">
               <span class="ext-label">🗺️ DuckMaps</span>
               <span class="ext-input-wrap"><span class="ext-dot">.</span><input id="extMapInput" type="text" maxlength="20" placeholder="map" autocomplete="off" /></span>
+            </label>
+            <label class="ext-field">
+              <span class="ext-label">🎵 DuckAudios</span>
+              <span class="ext-input-wrap"><span class="ext-dot">.</span><input id="extListenInput" type="text" maxlength="20" placeholder="listen" autocomplete="off" /></span>
             </label>
           </div>
         </div>

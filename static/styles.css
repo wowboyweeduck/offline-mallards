@@ -117,6 +117,8 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .icon-btn {
@@ -812,6 +814,7 @@ html[data-theme="dark"] .primary-btn {
 
 .browse-card.disabled {
   opacity: 0.55;
+  pointer-events: none;
 }
 
 .browse-card-title {
@@ -1958,6 +1961,32 @@ html[data-theme="dark"] .ollama-status-badge.err {
   padding: 7px 14px;
   font-size: 0.85rem;
   margin-top: 2px;
+}
+
+@media (max-width: 780px) {
+  .topbar {
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    gap: 10px;
+  }
+  .topbar-left {
+    flex: 1 1 100%;
+    order: 2;
+    gap: 10px;
+  }
+  .topbar-right {
+    flex: 1 1 auto;
+    order: 1;
+    justify-content: flex-end;
+  }
+  .topbar-right .ghost-btn {
+    padding: 6px 10px;
+    font-size: 0.82rem;
+  }
+  .hero-title {
+    white-space: normal;
+    text-align: center;
+  }
 }
 
 @media (max-width: 560px) {

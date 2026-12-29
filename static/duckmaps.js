@@ -589,7 +589,7 @@
       if (!activeMap && hasRaster) {
         const firstRaster = maps.find((m) => !m.is_vector);
         if (firstRaster) selectMap(firstRaster, false);
-      } else if (activeMap) {
+      } else if (activeMap && !query) {
         const still = maps.find((m) => m.id === activeMap.id);
         activeMap = still || null;
         if (!activeMap && hasRaster) {
@@ -757,6 +757,7 @@
     savingPin = true;
     const submitBtn = dmPinForm.querySelector('button[type="submit"]');
     if (submitBtn) submitBtn.disabled = true;
+    const existingPin = editingPinId ? pins.find((p) => p.id === editingPinId) : null;
     const payload = {
       id: editingPinId || undefined,
       name: dmPinNameInput.value.trim(),
@@ -764,7 +765,7 @@
       lon: parseFloat(dmPinLonInput.value),
       note: dmPinNoteInput.value.trim(),
       color: selectedPinColor,
-      zoom: viewZoom,
+      zoom: existingPin && existingPin.zoom != null ? existingPin.zoom : viewZoom,
     };
     try {
       const res = await fetch("/api/maps/pins", {
@@ -996,8 +997,13 @@
       return;
     }
     const low = raw.toLowerCase();
-    const matchedPin = pins.find((p) => p.name.toLowerCase().includes(low));
-    if (raw && matchedPin) {
+    const isPinsTab = dmTabPins && dmTabPins.classList.contains("active");
+    const matchedPin = raw && isPinsTab
+      ? pins.find((p) => p.name.toLowerCase().includes(low))
+      : raw
+        ? pins.find((p) => p.name.toLowerCase() === low)
+        : null;
+    if (matchedPin) {
       switchTab("pins");
       selectPin(matchedPin, true);
       return;
@@ -1015,6 +1021,7 @@
       }
       return;
     }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape") {
       setPinMode(false);
       closePinModal();
@@ -1027,6 +1034,7 @@
     } else if (e.key === "-" || e.key === "_") {
       zoomAt(width / 2, height / 2, -0.75);
     } else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+      if (tag === "button" || tag === "a" || tag === "select") return;
       const step = 90;
       const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
       const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;

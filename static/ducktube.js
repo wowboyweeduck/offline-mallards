@@ -129,6 +129,9 @@
     if (!videos.length) {
       dtVideoGrid.innerHTML = "";
       dtEmptyState.classList.remove("hidden");
+      const h2 = dtEmptyState.querySelector("h2");
+      const hasAny = (dtData?.storage?.total_videos || 0) > 0;
+      if (h2) h2.textContent = hasAny ? "No matching videos" : "No videos yet";
       return;
     }
     dtEmptyState.classList.add("hidden");
@@ -294,7 +297,11 @@
     renderQualityButtons(video);
     switchQuality(chosen, false);
     renderUpNext();
-    history.replaceState({}, "", `/ducktube?v=${encodeURIComponent(video.id)}`);
+    const qs = new URLSearchParams();
+    const q = dtSearchInput.value.trim();
+    if (q) qs.set("q", q);
+    qs.set("v", video.id);
+    history.replaceState({}, "", `/ducktube?${qs.toString()}`);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -344,8 +351,18 @@
   }
 
   // Events
+  dtVideoPlayer.addEventListener("error", () => {
+    clearPendingQualityListener();
+    pendingSeekTime = null;
+    pendingWasPaused = null;
+  });
+
   dtSearchForm.addEventListener("submit", (e) => {
     e.preventDefault();
+    loadVideos(dtSearchInput.value.trim());
+  });
+
+  dtSearchInput.addEventListener("search", () => {
     loadVideos(dtSearchInput.value.trim());
   });
 

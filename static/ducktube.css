@@ -594,3 +594,19 @@ html[data-theme="dark"] .dt-play-badge {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.82rem;
 }
+
+@media (max-width: 720px) {
+  .dt-topbar {
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    gap: 10px;
+  }
+  .dt-search-form {
+    order: 3;
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+  .dt-storage-pill {
+    display: none;
+  }
+}

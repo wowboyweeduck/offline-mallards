@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DuckAudios — Offline Mallards</title>
+  <link rel="stylesheet" href="/static/duckaudios.css">
+</head>
+<body>
+  <header class="tn-topbar">
+    <div class="tn-left">
+      <a href="/" class="tn-home-link" title="Back to Offline Mallards">← 🦆</a>
+      <a href="/duckaudios" id="tnBrand" class="tn-brand">
+        <span class="tn-badge">🎵</span>
+        <span class="tn-brand-text">DuckAudios</span>
+      </a>
+    </div>
+
+    <form id="tnSearchForm" class="tn-search-form" autocomplete="off">
+      <input id="tnSearchInput" type="search" placeholder="Search tracks, albums, or formats..." />
+      <button type="submit" class="tn-search-btn" aria-label="Search">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="16.65" y1="16.65" x2="21" y2="21"></line>
+        </svg>
+      </button>
+    </form>
+
+    <div class="tn-right">
+      <span id="tnTotalStoragePill" class="tn-storage-pill" title="Total audio library storage used">0 B used</span>
+      <button id="tnRefreshBtn" class="tn-icon-btn" title="Refresh audio folder" aria-label="Refresh">↻</button>
+      <button id="tnThemeBtn" class="tn-icon-btn" title="Toggle light / dark mode" aria-label="Toggle theme">🌙</button>
+    </div>
+  </header>
+
+  <main class="tn-main">
+    <!-- Library Summary & Filters -->
+    <section class="tn-storage-card">
+      <div class="tn-storage-top">
+        <div>
+          <strong id="tnStorageHeadline">0 B used</strong>
+          <span id="tnStorageSub" class="tn-muted"> · 0 tracks in your offline library</span>
+        </div>
+        <span id="tnAudioPath" class="tn-path-label"></span>
+      </div>
+      <div class="tn-filter-row">
+        <div class="tn-chips" id="tnFormatChips">
+          <button type="button" class="tn-chip active" data-cat="all">All (0)</button>
+          <button type="button" class="tn-chip" data-cat="wav">WAV (0)</button>
+          <button type="button" class="tn-chip" data-cat="mp3">MP3 (0)</button>
+          <button type="button" class="tn-chip" data-cat="flac">FLAC (0)</button>
+          <button type="button" class="tn-chip" data-cat="ogg">OGG (0)</button>
+          <button type="button" class="tn-chip" data-cat="m4a">M4A (0)</button>
+          <button type="button" class="tn-chip" data-cat="other">Other (0)</button>
+        </div>
+        <div class="tn-album-wrap hidden" id="tnAlbumWrap">
+          <label class="tn-muted" for="tnAlbumSelect">Album:</label>
+          <select id="tnAlbumSelect" class="tn-album-select">
+            <option value="all">All albums</option>
+          </select>
+        </div>
+      </div>
+      <div class="tn-storage-bar" aria-hidden="true">
+        <div id="tnBarWav" class="tn-bar-seg cat-wav"></div>
+        <div id="tnBarMp3" class="tn-bar-seg cat-mp3"></div>
+        <div id="tnBarFlac" class="tn-bar-seg cat-flac"></div>
+        <div id="tnBarOgg" class="tn-bar-seg cat-ogg"></div>
+        <div id="tnBarM4a" class="tn-bar-seg cat-m4a"></div>
+        <div id="tnBarOther" class="tn-bar-seg cat-other"></div>
+      </div>
+    </section>
+
+    <!-- Now Playing Deck -->
+    <section id="tnPlayerCard" class="tn-player-card">
+      <div class="tn-player-grid">
+        <div id="tnArtwork" class="tn-artwork" aria-hidden="true">
+          <span class="tn-artwork-icon">🎧</span>
+        </div>
+
+        <div class="tn-player-body">
+          <div class="tn-now-top">
+            <div class="tn-now-meta">
+              <div class="tn-now-eyebrow">
+                <span id="tnNowStatus">Ready to play</span>
+                <span id="tnNowFormat" class="tn-format-pill hidden">WAV</span>
+              </div>
+              <h1 id="tnNowTitle" class="tn-now-title">Select a track to listen</h1>
+              <p id="tnNowSub" class="tn-muted">Pick any audio file below or press Space to play.</p>
+            </div>
+            <canvas id="tnVisualizer" class="tn-visualizer" width="260" height="64" aria-hidden="true"></canvas>
+          </div>
+
+          <div class="tn-seek-row">
+            <span id="tnCurrentTime" class="tn-time">0:00</span>
+            <input id="tnSeekBar" class="tn-range tn-seek" type="range" min="0" max="1000" value="0" aria-label="Seek position" />
+            <span id="tnDurationTime" class="tn-time">0:00</span>
+          </div>
+
+          <div class="tn-controls-row">
+            <div class="tn-transport">
+              <button type="button" id="tnShuffleBtn" class="tn-ctrl-btn" title="Shuffle (S)" aria-label="Shuffle" aria-pressed="false">🔀</button>
+              <button type="button" id="tnPrevBtn" class="tn-ctrl-btn" title="Previous track (P)" aria-label="Previous track">⏮</button>
+              <button type="button" id="tnPlayBtn" class="tn-play-btn" title="Play / Pause (Space)" aria-label="Play">▶</button>
+              <button type="button" id="tnNextBtn" class="tn-ctrl-btn" title="Next track (N)" aria-label="Next track">⏭</button>
+              <button type="button" id="tnRepeatBtn" class="tn-ctrl-btn" title="Repeat mode (R)" aria-label="Repeat off">🔁</button>
+            </div>
+
+            <div class="tn-utility">
+              <label class="tn-speed-wrap" title="Playback speed">
+                <select id="tnSpeedSelect" class="tn-speed-select" aria-label="Playback speed">
+                  <option value="0.75">0.75×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="1.25">1.25×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="2">2×</option>
+                </select>
+              </label>
+              <button type="button" id="tnMuteBtn" class="tn-ctrl-btn" title="Mute / Unmute (M)" aria-label="Mute">🔊</button>
+              <input id="tnVolumeBar" class="tn-range tn-volume" type="range" min="0" max="1" step="0.01" value="0.85" aria-label="Volume" />
+            </div>
+          </div>
+        </div>
+      </div>
+      <audio id="tnAudio" preload="metadata"></audio>
+    </section>
+
+    <!-- Track List & Queue -->
+    <section class="tn-library-section">
+      <div class="tn-library-head">
+        <div class="tn-library-tabs">
+          <button type="button" id="tnTabLibrary" class="tn-tab active">All Tracks</button>
+          <button type="button" id="tnTabAlbums" class="tn-tab">Albums</button>
+        </div>
+        <div class="tn-library-actions">
+          <button type="button" id="tnPlayAllBtn" class="tn-secondary-btn">▶ Play All</button>
+          <button type="button" id="tnShuffleAllBtn" class="tn-secondary-btn">🔀 Shuffle All</button>
+        </div>
+      </div>
+
+      <div id="tnTrackList" class="tn-track-list"></div>
+      <div id="tnAlbumGrid" class="tn-album-grid hidden"></div>
+
+      <div id="tnEmptyState" class="tn-empty-state hidden">
+        <h2>No audio files yet</h2>
+        <p>Drop music, podcasts, or sound effects into your DuckAudios folder, then press <strong>↻ Refresh</strong>:</p>
+        <div id="tnFolderHint" class="tn-folder-pill"></div>
+        <p class="tn-muted" style="margin-top:10px;">
+          Supported formats: <code>.mp3</code>, <code>.wav</code>, <code>.flac</code>, <code>.ogg</code>, <code>.opus</code>, <code>.m4a</code>, <code>.aac</code>, <code>.weba</code>, <code>.wma</code> (actual playback depends on browser codec support; <code>.wma</code> is typically unsupported in browsers).
+          Subfolders automatically become <strong>albums</strong>, and matching image files (or <code>cover.jpg</code>) act as artwork!
+        </p>
+      </div>
+      <div id="tnFilteredEmptyState" class="tn-empty-state hidden">
+        <h2 id="tnFilteredEmptyTitle">No matching tracks</h2>
+        <p id="tnFilteredEmptyText" class="tn-muted">Try adjusting your search or format/album filters.</p>
+        <button type="button" id="tnClearFiltersBtn" class="tn-secondary-btn">Clear filters</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/duckaudios.js"></script>
+</body>
+</html>

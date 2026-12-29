@@ -258,6 +258,9 @@
     if (!items.length) {
       lrGrid.innerHTML = "";
       lrEmptyState.classList.remove("hidden");
+      const h2 = lrEmptyState.querySelector("h2");
+      const hasAny = (lrData?.storage?.total_items || 0) > 0;
+      if (h2) h2.textContent = hasAny ? "No matching reads" : "No reads yet";
       return;
     }
     lrEmptyState.classList.add("hidden");
@@ -378,7 +381,11 @@
 
     renderAside();
     renderGrid();
-    history.replaceState({}, "", `/littlereads?r=${encodeURIComponent(item.id)}`);
+    const qs = new URLSearchParams();
+    const q = lrSearchInput.value.trim();
+    if (q) qs.set("q", q);
+    qs.set("r", item.id);
+    history.replaceState({}, "", `/littlereads?${qs.toString()}`);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -421,6 +428,10 @@
   // Events
   lrSearchForm.addEventListener("submit", (e) => {
     e.preventDefault();
+    loadReads(lrSearchInput.value.trim());
+  });
+
+  lrSearchInput.addEventListener("search", () => {
     loadReads(lrSearchInput.value.trim());
   });
 
@@ -509,8 +520,12 @@
   async function init() {
     try {
       const cfgRes = await fetch("/api/config");
-      const cfg = await cfgRes.json();
-      applyTheme(cfg.config.theme);
+      if (cfgRes.ok) {
+        const cfg = await cfgRes.json();
+        applyTheme(cfg?.config?.theme || "light");
+      } else {
+        applyTheme("light");
+      }
     } catch {
       applyTheme("light");
     }

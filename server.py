@@ -18,6 +18,15 @@ mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("text/markdown", ".md")
 mimetypes.add_type("text/markdown", ".markdown")
 mimetypes.add_type("application/pdf", ".pdf")
+mimetypes.add_type("audio/mpeg", ".mp3")
+mimetypes.add_type("audio/wav", ".wav")
+mimetypes.add_type("audio/flac", ".flac")
+mimetypes.add_type("audio/ogg", ".ogg")
+mimetypes.add_type("audio/ogg", ".opus")
+mimetypes.add_type("audio/mp4", ".m4a")
+mimetypes.add_type("audio/aac", ".aac")
+mimetypes.add_type("audio/webm", ".weba")
+mimetypes.add_type("audio/x-ms-wma", ".wma")
 import hashlib
 import os
 import re
@@ -58,7 +67,7 @@ WALLPAPERS_DIR = DATA_DIR / "wallpapers"
 CONFIG_PATH = DATA_DIR / "config.json"
 ALLOWED_WALLPAPER_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
 MAX_WALLPAPER_BYTES = 25 * 1024 * 1024
-MAX_JSON_BODY_BYTES = 2 * 1024 * 1024  # 25 MB
+MAX_JSON_BODY_BYTES = 2 * 1024 * 1024  # 2 MB
 
 
 def ensure_data_dir_seeded() -> None:
@@ -79,6 +88,17 @@ def ensure_data_dir_seeded() -> None:
                         print(f"[warn] Could not copy starter html_files: {exc}", file=sys.stderr)
                     break
         (DATA_DIR / "html_files").mkdir(parents=True, exist_ok=True)
+
+        target_audio = DATA_DIR / "audio"
+        if not target_audio.exists():
+            for candidate in (EXE_DIR / "audio", RESOURCE_DIR / "audio"):
+                if candidate.is_dir():
+                    try:
+                        shutil.copytree(candidate, target_audio)
+                    except OSError as exc:
+                        print(f"[warn] Could not copy starter audio files: {exc}", file=sys.stderr)
+                    break
+        (DATA_DIR / "audio").mkdir(parents=True, exist_ok=True)
 
 
 def find_kiwix_serve() -> str | None:
@@ -111,6 +131,7 @@ DEFAULT_HTML_DIR = str(BASE_DIR / "html_files")
 DEFAULT_VIDS_DIR = str(BASE_DIR / "vids")
 DEFAULT_READS_DIR = str(BASE_DIR / "reads")
 DEFAULT_MAPS_DIR = str(BASE_DIR / "maps")
+DEFAULT_AUDIO_DIR = str(BASE_DIR / "audio")
 MAPS_PINS_PATH = DATA_DIR / "maps_pins.json"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_SHORTCUT_EXTS = {
@@ -119,6 +140,7 @@ DEFAULT_SHORTCUT_EXTS = {
     "watch": "watch",
     "read": "read",
     "map": "map",
+    "listen": "listen",
 }
 MAP_TILE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 MAP_MIME_BY_EXT = {
@@ -207,6 +229,9 @@ READ_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"}
 READ_DOC_EXTS = READ_PDF_EXTS | READ_MD_EXTS | READ_TEXT_EXTS | READ_HTML_EXTS
 READ_ALL_EXTS = READ_DOC_EXTS | READ_IMAGE_EXTS
 READ_CATEGORIES = ("pdf", "markdown", "text", "html", "image")
+AUDIO_EXTS = {".mp3", ".wav", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".weba", ".wma"}
+AUDIO_CATEGORIES = ("mp3", "wav", "flac", "ogg", "m4a", "other")
+ALBUM_COVER_STEMS = ("cover", "folder", "album", "artwork", "front")
 
 
 def humanize_name(raw: str) -> str:
@@ -437,6 +462,7 @@ class DuckSearchApp:
         self.ensure_vids_dirs()
         self.ensure_reads_dir()
         self.ensure_maps_dir()
+        self.ensure_audio_dir()
         self.sync_sources()
         if auto_start_kiwix:
             self._ensure_kiwix_running(force=True)
@@ -454,6 +480,7 @@ class DuckSearchApp:
             "ducktube_folders": [],
             "reads_dir": DEFAULT_READS_DIR,
             "maps_dir": DEFAULT_MAPS_DIR,
+            "audio_dir": DEFAULT_AUDIO_DIR,
             "theme": "light",
             "duplicate_label": "Show other results with same name",
             "shortcut_exts": dict(DEFAULT_SHORTCUT_EXTS),
@@ -491,6 +518,12 @@ class DuckSearchApp:
                     "id": "duckmaps",
                     "type": "duckmaps",
                     "name": "DuckMaps",
+                    "enabled": True,
+                },
+                {
+                    "id": "duckaudios",
+                    "type": "duckaudios",
+                    "name": "DuckAudios",
                     "enabled": True,
                 },
             ],
@@ -605,6 +638,151 @@ class DuckSearchApp:
         except OSError as exc:
             print(f"[warn] Could not create DuckMaps folder at {maps_dir}: {exc}", file=sys.stderr)
         return maps_dir
+
+    def ensure_audio_dir(self) -> Path:
+        audio_dir = resolve_dir(self.config.get("audio_dir", DEFAULT_AUDIO_DIR))
+        try:
+            audio_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"[warn] Could not create DuckAudios folder at {audio_dir}: {exc}", file=sys.stderr)
+        return audio_dir
+
+    @staticmethod
+    def _classify_audio(suffix: str) -> tuple[str, str]:
+        ext = suffix.lower()
+        if ext == ".mp3":
+            return ("mp3", "MP3")
+        if ext == ".wav":
+            return ("wav", "WAV")
+        if ext == ".flac":
+            return ("flac", "FLAC")
+        if ext in (".ogg", ".opus"):
+            return ("ogg", ext.lstrip(".").upper())
+        if ext in (".m4a", ".aac"):
+            return ("m4a", ext.lstrip(".").upper())
+        return ("other", ext.lstrip(".").upper() or "AUDIO")
+
+    def discover_audio(self, query: str = "") -> dict[str, Any]:
+        audio_dir = self.ensure_audio_dir()
+        cat_stats: dict[str, dict[str, Any]] = {
+            c: {"category": c, "count": 0, "bytes": 0, "size_label": format_bytes(0)}
+            for c in AUDIO_CATEGORIES
+        }
+        tracks: list[dict[str, Any]] = []
+        albums_set: set[str] = set()
+        total_bytes = 0
+
+        dir_entries: dict[Path, list[Path]] = {}
+        try:
+            for root, dirs, files in os.walk(audio_dir):
+                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                root_path = Path(root)
+                visible_files = [root_path / f for f in sorted(files, key=str.lower) if not f.startswith(".")]
+                if visible_files:
+                    dir_entries[root_path] = visible_files
+        except OSError:
+            dir_entries = {}
+
+        used_ids: set[str] = set()
+        for folder, files in dir_entries.items():
+            audio_files = [f for f in files if f.suffix.lower() in AUDIO_EXTS]
+            if not audio_files:
+                continue
+            covers_by_stem: dict[str, Path] = {}
+            folder_cover: Path | None = None
+            for f in files:
+                if f.suffix.lower() in THUMB_EXTS:
+                    key = normalize_title(f.stem) or f.stem.lower()
+                    if key not in covers_by_stem:
+                        covers_by_stem[key] = f
+                    if folder_cover is None and f.stem.lower() in ALBUM_COVER_STEMS:
+                        folder_cover = f
+
+            for f in audio_files:
+                ext = f.suffix.lower()
+                try:
+                    stat = f.stat()
+                    size = stat.st_size
+                    mtime = stat.st_mtime
+                except OSError:
+                    size = 0
+                    mtime = 0.0
+
+                rel = f.relative_to(audio_dir).as_posix()
+                rel_parts = f.relative_to(audio_dir).parts
+                album = humanize_name(rel_parts[0]) if len(rel_parts) > 1 else "General"
+                albums_set.add(album)
+
+                category, format_label = self._classify_audio(ext)
+                url = "/audio/" + urllib.parse.quote(rel, safe="/")
+                key = normalize_title(f.stem) or f.stem.lower()
+                cover_file = covers_by_stem.get(key) or folder_cover
+                cover_url = (
+                    "/audio/" + urllib.parse.quote(cover_file.relative_to(audio_dir).as_posix(), safe="/")
+                    if cover_file
+                    else ""
+                )
+
+                base_id = re.sub(r"[^a-z0-9]+", "-", rel.lower()).strip("-") or urllib.parse.quote(rel)
+                track_id = base_id
+                suffix_num = 2
+                while track_id in used_ids:
+                    track_id = f"{base_id}-{suffix_num}"
+                    suffix_num += 1
+                used_ids.add(track_id)
+
+                tracks.append(
+                    {
+                        "id": track_id,
+                        "title": humanize_name(f.stem),
+                        "stem": f.stem,
+                        "filename": f.name,
+                        "rel_path": rel,
+                        "album": album,
+                        "ext": ext.lstrip("."),
+                        "category": category,
+                        "format_label": format_label,
+                        "url": url,
+                        "cover_url": cover_url,
+                        "size": size,
+                        "size_label": format_bytes(size),
+                        "mtime": mtime,
+                    }
+                )
+                total_bytes += size
+                cat_stats[category]["count"] += 1
+                cat_stats[category]["bytes"] += size
+
+        for stat_obj in cat_stats.values():
+            stat_obj["size_label"] = format_bytes(stat_obj["bytes"])
+
+        tracks.sort(key=lambda it: (0 if it["album"] == "General" else 1, it["album"].lower(), it["title"].lower()))
+        total_tracks = len(tracks)
+
+        q_norm = normalize_title(query)
+        if q_norm:
+            q_words = q_norm.split()
+            tracks = [
+                it
+                for it in tracks
+                if all(
+                    w in f"{normalize_title(it['title'])} {it['filename'].lower()} {normalize_title(it['filename'])} {normalize_title(it['album'])} {it['ext']}"
+                    for w in q_words
+                )
+            ]
+
+        albums = sorted(albums_set, key=lambda s: (0 if s == "General" else 1, s.lower()))
+        return {
+            "audio_dir": str(audio_dir),
+            "tracks": tracks,
+            "albums": albums,
+            "storage": {
+                "total_bytes": total_bytes,
+                "total_size_label": format_bytes(total_bytes),
+                "total_tracks": total_tracks,
+                "categories": cat_stats,
+            },
+        }
 
     @staticmethod
     def _tile_to_lon_lat(z: int, x: float, y: float) -> tuple[float, float]:
@@ -930,7 +1108,7 @@ class DuckSearchApp:
                 m
                 for m in discovered
                 if all(
-                    w in f"{normalize_title(m['title'])} {m['filename'].lower()} {m['format']} {normalize_title(m['description'])}"
+                    w in f"{normalize_title(m['title'])} {m['filename'].lower()} {normalize_title(m['filename'])} {m['format']} {normalize_title(m['description'])}"
                     for w in q_words
                 )
             ]
@@ -1051,6 +1229,8 @@ class DuckSearchApp:
             lon = float(payload["lon"])
         except (KeyError, TypeError, ValueError):
             raise ValueError("Valid latitude and longitude are required.")
+        if not (math.isfinite(lat) and math.isfinite(lon)):
+            raise ValueError("Valid finite latitude and longitude are required.")
         lat = max(-85.0511, min(85.0511, lat))
         lon = max(-180.0, min(180.0, lon))
         note = str(payload.get("note") or "").strip()[:500]
@@ -1061,7 +1241,9 @@ class DuckSearchApp:
         zoom = None
         if zoom_raw is not None:
             try:
-                zoom = max(0.0, min(22.0, float(zoom_raw)))
+                parsed_zoom = float(zoom_raw)
+                if math.isfinite(parsed_zoom):
+                    zoom = max(0.0, min(22.0, parsed_zoom))
             except (TypeError, ValueError):
                 zoom = None
         pin_id = str(payload.get("id") or "").strip()
@@ -1246,7 +1428,7 @@ class DuckSearchApp:
                 it
                 for it in items
                 if all(
-                    w in f"{normalize_title(it['title'])} {it['filename'].lower()} {normalize_title(it['shelf'])} {it['ext']}"
+                    w in f"{normalize_title(it['title'])} {it['filename'].lower()} {normalize_title(it['filename'])} {normalize_title(it['shelf'])} {it['ext']}"
                     for w in q_words
                 )
             ]
@@ -1611,6 +1793,16 @@ class DuckSearchApp:
                         }
                     )
                     seen_ids.add(sid)
+                elif sid == "duckaudios" and src.get("type") == "duckaudios":
+                    new_sources.append(
+                        {
+                            "id": "duckaudios",
+                            "type": "duckaudios",
+                            "name": "DuckAudios",
+                            "enabled": bool(src.get("enabled", True)),
+                        }
+                    )
+                    seen_ids.add(sid)
                 elif src.get("type") == "zim":
                     fname = src.get("filename") or sid
                     if fname in zim_map and fname not in seen_ids:
@@ -1660,6 +1852,15 @@ class DuckSearchApp:
                         "id": "duckmaps",
                         "type": "duckmaps",
                         "name": "DuckMaps",
+                        "enabled": True,
+                    }
+                )
+            if "duckaudios" not in seen_ids:
+                new_sources.append(
+                    {
+                        "id": "duckaudios",
+                        "type": "duckaudios",
+                        "name": "DuckAudios",
                         "enabled": True,
                     }
                 )
@@ -1762,7 +1963,11 @@ class DuckSearchApp:
                     if p.is_file():
                         enabled_zims.append(str(p))
 
-            key = (int(self.config.get("kiwix_port", 8081)), tuple(enabled_zims))
+            try:
+                kport_int = int(self.config.get("kiwix_port", 8081))
+            except (TypeError, ValueError):
+                kport_int = 8081
+            key = (kport_int, tuple(enabled_zims))
             if not force and key == self.kiwix_running_key and self.kiwix_proc and self.kiwix_proc.poll() is None:
                 return
 
@@ -1773,7 +1978,7 @@ class DuckSearchApp:
                 self.kiwix_running_key = key
                 return
 
-            port = str(self.config.get("kiwix_port", 8081))
+            port = str(kport_int)
             cmd = [
                 kiwix_bin,
                 "--address",
@@ -1978,12 +2183,13 @@ class DuckSearchApp:
                     "ducktube_folders": self.get_ducktube_folders(),
                     "reads_dir": self.config.get("reads_dir", DEFAULT_READS_DIR),
                     "maps_dir": self.config.get("maps_dir", DEFAULT_MAPS_DIR),
+                    "audio_dir": self.config.get("audio_dir", DEFAULT_AUDIO_DIR),
                     "theme": self.config.get("theme", "light"),
                     "duplicate_label": self.config.get("duplicate_label", "Show other results with same name"),
                     "shortcut_exts": self.get_shortcut_exts(),
                     "home_wallpaper": wallpaper_name if wallpaper_url else "",
                     "home_wallpaper_url": wallpaper_url,
-                    "home_wallpaper_dim": int(self.config.get("home_wallpaper_dim", 35)),
+                    "home_wallpaper_dim": max(0, min(80, self._safe_int(self.config.get("home_wallpaper_dim", 35), 35))),
                     "home_bg_mode": bg_mode,
                     "home_bg_color": bg_color,
                     "ollama_enabled": bool(self.config.get("ollama_enabled", False)),
@@ -2010,6 +2216,13 @@ class DuckSearchApp:
                     "port": self.config.get("kiwix_port", 8081),
                 },
             }
+
+    @staticmethod
+    def _safe_int(value: Any, default: int) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
 
     def get_shortcut_exts(self) -> dict[str, str]:
         raw = self.config.get("shortcut_exts")
@@ -2038,6 +2251,7 @@ class DuckSearchApp:
                     "watch": "DuckTube",
                     "read": "Little Reads",
                     "map": "DuckMaps",
+                    "listen": "DuckAudios",
                 }
                 for key in DEFAULT_SHORTCUT_EXTS:
                     if key in payload["shortcut_exts"]:
@@ -2080,8 +2294,9 @@ class DuckSearchApp:
                 "vids_dir": DEFAULT_VIDS_DIR,
                 "reads_dir": DEFAULT_READS_DIR,
                 "maps_dir": DEFAULT_MAPS_DIR,
+                "audio_dir": DEFAULT_AUDIO_DIR,
             }
-            for key in ("kiwix_dir", "html_dir", "vids_dir", "reads_dir", "maps_dir", "theme", "duplicate_label"):
+            for key in ("kiwix_dir", "html_dir", "vids_dir", "reads_dir", "maps_dir", "audio_dir", "theme", "duplicate_label"):
                 if key in payload and isinstance(payload[key], str):
                     val = payload[key].strip()
                     if key == "theme" and val not in ("light", "dark"):
@@ -2121,6 +2336,8 @@ class DuckSearchApp:
                 self.ensure_maps_dir()
                 with self.lock:
                     self._maps_registry = {}
+            if "audio_dir" in payload:
+                self.ensure_audio_dir()
 
             if validated_exts is not None:
                 self.config["shortcut_exts"] = validated_exts
@@ -2198,6 +2415,15 @@ class DuckSearchApp:
                                 "id": "duckmaps",
                                 "type": "duckmaps",
                                 "name": "DuckMaps",
+                                "enabled": bool(s.get("enabled", True)),
+                            }
+                        )
+                    elif stype == "duckaudios" and sid == "duckaudios":
+                        cleaned.append(
+                            {
+                                "id": "duckaudios",
+                                "type": "duckaudios",
+                                "name": "DuckAudios",
                                 "enabled": bool(s.get("enabled", True)),
                             }
                         )
@@ -2384,6 +2610,36 @@ class DuckSearchApp:
             )
         return results
 
+    def _search_duckaudios(self, query: str, priority: int) -> list[dict[str, Any]]:
+        q_norm = normalize_title(query)
+        if not q_norm:
+            return []
+        data = self.discover_audio(query)
+        results: list[dict[str, Any]] = []
+        for it in data.get("tracks", []):
+            title_norm = normalize_title(it["title"])
+            stem_norm = normalize_title(it["stem"])
+            extra = f"{it['album']} {it['ext']} {it['format_label']}"
+            score = min(
+                self._match_score(q_norm, title_norm, extra),
+                self._match_score(q_norm, stem_norm, extra),
+            )
+            results.append(
+                {
+                    "title": it["title"],
+                    "norm_title": title_norm,
+                    "url": "/duckaudios?t=" + urllib.parse.quote(it["id"]),
+                    "snippet": f"DuckAudios {it['format_label']} · {it['album']} · {it['size_label']}",
+                    "source_id": "duckaudios",
+                    "source_type": "duckaudios",
+                    "source_name": "DuckAudios",
+                    "display_path": f"audio/{it['rel_path']}",
+                    "priority": priority,
+                    "match_score": score,
+                }
+            )
+        return results
+
     def _search_duckmaps(self, query: str, priority: int) -> list[dict[str, Any]]:
         q_norm = normalize_title(query)
         if not q_norm:
@@ -2510,6 +2766,7 @@ class DuckSearchApp:
         watch_suffix = "." + exts["watch"]
         read_suffix = "." + exts["read"]
         map_suffix = "." + exts["map"]
+        listen_suffix = "." + exts["listen"]
 
         if low.endswith(html_suffix):
             name = stripped[: -len(html_suffix)].strip()
@@ -2539,6 +2796,14 @@ class DuckSearchApp:
                     "name": "DuckMaps",
                     "folder": "duckmaps",
                     "url": "/maps",
+                }
+            if norm in ("duckaudios", "duck audios", "duckaudio", "duck audio", "audio", "music"):
+                return {
+                    "type": "html_redirect",
+                    "raw": cleaned,
+                    "name": "DuckAudios",
+                    "folder": "duckaudios",
+                    "url": "/duckaudios",
                 }
             for app in self.discover_html_apps():
                 if (
@@ -2643,6 +2908,29 @@ class DuckSearchApp:
                 "term": re.sub(r"[_\-]+", " ", name).strip() or name,
             }
 
+        if low.endswith(listen_suffix):
+            name = stripped[: -len(listen_suffix)].strip()
+            if not name or re.search(r"\s", name):
+                return {"type": "search", "raw": cleaned}
+            norm = normalize_title(name)
+            for track in self.discover_audio().get("tracks", []):
+                if (
+                    track["stem"].lower() == name.lower()
+                    or normalize_title(track["title"]) == norm
+                    or normalize_title(track["stem"]) == norm
+                ):
+                    return {
+                        "type": "listen_redirect",
+                        "raw": cleaned,
+                        "name": track["title"],
+                        "url": "/duckaudios?t=" + urllib.parse.quote(track["id"]),
+                    }
+            return {
+                "type": "listen_not_found",
+                "raw": cleaned,
+                "term": re.sub(r"[_\-]+", " ", name).strip() or name,
+            }
+
         if low.endswith(wiki_suffix):
             term_raw = stripped[: -len(wiki_suffix)].strip()
             if not term_raw:
@@ -2710,6 +2998,8 @@ class DuckSearchApp:
                     futures.append(pool.submit(self._search_littlereads, query, priority))
                 elif stype == "duckmaps":
                     futures.append(pool.submit(self._search_duckmaps, query, priority))
+                elif stype == "duckaudios":
+                    futures.append(pool.submit(self._search_duckaudios, query, priority))
                 elif stype == "zim":
                     futures.append(pool.submit(self._search_single_zim, src, query, priority, kiwix_errors))
             for fut in concurrent.futures.as_completed(futures):
@@ -3125,7 +3415,13 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _serve_media_range(self, base_dir: Path, rel_path: str) -> None:
+    def _serve_media_range(
+        self,
+        base_dir: Path,
+        rel_path: str,
+        allowed_exts: set[str] | None = None,
+        sandbox_exts: set[str] | None = None,
+    ) -> None:
         try:
             base_resolved = base_dir.resolve()
             target = (base_dir / rel_path).resolve()
@@ -3135,6 +3431,10 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         try:
             target.relative_to(base_resolved)
         except ValueError:
+            self.send_error(403, "Forbidden")
+            return
+        ext_low = target.suffix.lower()
+        if allowed_exts is not None and ext_low not in allowed_exts:
             self.send_error(403, "Forbidden")
             return
         try:
@@ -3180,6 +3480,9 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         length = max(0, end - start + 1) if file_size > 0 else 0
         self.send_response(status)
         self.send_header("Content-Type", ctype)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if sandbox_exts and ext_low in sandbox_exts:
+            self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-forms")
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
         if status == 206:
@@ -3217,12 +3520,33 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         if path.startswith("/reads/"):
             rel = urllib.parse.unquote(path[len("/reads/") :])
             reads_dir = APP.ensure_reads_dir()
-            self._serve_media_range(reads_dir, rel)
+            self._serve_media_range(
+                reads_dir,
+                rel,
+                sandbox_exts={".html", ".htm", ".svg"},
+            )
             return
         if path == "/api/littlereads":
             qs = urllib.parse.parse_qs(parsed.query)
             q = qs.get("q", [""])[0]
             self._send_json(APP.discover_reads(q))
+            return
+        if path == "/duckaudios" or path == "/duckaudios/":
+            self._serve_file(STATIC_DIR, "duckaudios.html")
+            return
+        if path.startswith("/audio/"):
+            rel = urllib.parse.unquote(path[len("/audio/") :])
+            audio_dir = APP.ensure_audio_dir()
+            self._serve_media_range(
+                audio_dir,
+                rel,
+                allowed_exts=AUDIO_EXTS | THUMB_EXTS,
+            )
+            return
+        if path == "/api/duckaudios":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = qs.get("q", [""])[0]
+            self._send_json(APP.discover_audio(q))
             return
         if path == "/maps" or path == "/maps/":
             self._serve_file(STATIC_DIR, "duckmaps.html")
@@ -3391,7 +3715,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             ref_path = parsed_ref.path
         except Exception:
             return True
-        return ref_path.startswith("/html/") or ref_path.startswith("/reads/")
+        return ref_path.startswith(("/html/", "/reads/", "/audio/", "/media/", "/wallpapers/"))
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)

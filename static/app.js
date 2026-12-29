@@ -72,6 +72,7 @@
   const vidsDirInput = $("vidsDirInput");
   const readsDirInput = $("readsDirInput");
   const mapsDirInput = $("mapsDirInput");
+  const audioDirInput = $("audioDirInput");
   const dtModeSimpleBtn = $("dtModeSimpleBtn");
   const dtModeAdvancedBtn = $("dtModeAdvancedBtn");
   const dtSimplePanel = $("dtSimplePanel");
@@ -86,8 +87,9 @@
   const extWatchInput = $("extWatchInput");
   const extReadInput = $("extReadInput");
   const extMapInput = $("extMapInput");
+  const extListenInput = $("extListenInput");
   const resetExtsBtn = $("resetExtsBtn");
-  const DEFAULT_EXTS = { html: "com", wiki: "wiki", watch: "watch", read: "read", map: "map" };
+  const DEFAULT_EXTS = { html: "com", wiki: "wiki", watch: "watch", read: "read", map: "map", listen: "listen" };
   const EXT_RE = /^[a-z0-9]{1,20}$/;
 
   function getShortcutExts() {
@@ -98,6 +100,7 @@
       watch: EXT_RE.test(raw.watch || "") ? raw.watch : DEFAULT_EXTS.watch,
       read: EXT_RE.test(raw.read || "") ? raw.read : DEFAULT_EXTS.read,
       map: EXT_RE.test(raw.map || "") ? raw.map : DEFAULT_EXTS.map,
+      listen: EXT_RE.test(raw.listen || "") ? raw.listen : DEFAULT_EXTS.listen,
     };
   }
 
@@ -324,6 +327,12 @@
 
   function openInViewer(url, displayLabel = "") {
     if (!url) return;
+    const isUntrustedLocal = url.startsWith("/html/") || url.startsWith("/reads/");
+    if (isUntrustedLocal) {
+      viewerFrame.setAttribute("sandbox", "allow-scripts allow-forms allow-popups");
+    } else {
+      viewerFrame.removeAttribute("sandbox");
+    }
     viewerFrame.src = url;
     viewerUrlInput.value = displayLabel || url;
     viewerExternalBtn.href = url;
@@ -352,8 +361,8 @@
     const exts = getShortcutExts();
     const hasPrefix = (ext) => cleaned.endsWith("." + ext) && cleaned.length > ext.length + 1;
     if (hasPrefix(exts.html) || hasPrefix(exts.wiki)) return true;
-    // watch, read, and map shortcuts require dashes/underscores instead of spaces
-    if ((hasPrefix(exts.watch) || hasPrefix(exts.read) || hasPrefix(exts.map)) && !/\s/.test(cleaned)) {
+    // watch, read, map, and listen shortcuts require dashes/underscores instead of spaces
+    if ((hasPrefix(exts.watch) || hasPrefix(exts.read) || hasPrefix(exts.map) || hasPrefix(exts.listen)) && !/\s/.test(cleaned)) {
       return true;
     }
     return false;
@@ -396,7 +405,7 @@
     }
     if (reqId !== navRequestId) return;
 
-    if (data.type === "html_redirect" || data.type === "watch_redirect" || data.type === "read_redirect" || data.type === "map_redirect") {
+    if (data.type === "html_redirect" || data.type === "watch_redirect" || data.type === "read_redirect" || data.type === "map_redirect" || data.type === "listen_redirect") {
       showToast(`Opening ${data.name}...`);
       openInViewer(data.url, data.raw);
       return;
@@ -438,6 +447,20 @@
         <div class="empty-state">
           <p>No DuckMaps map or pin matched <strong>${escapeHtml(data.raw)}</strong>.</p>
           <p style="margin-top:8px;font-size:0.86rem;">Put an <code>.mbtiles</code> file or tile folder inside <code>maps/</code> (use <code>-</code> or <code>_</code> instead of spaces with <code>.${escapeHtml(mExt)}</code>).</p>
+          <button type="button" id="fallbackSearchBtn" class="secondary-btn" style="margin-top:14px;">Search for "${escapeHtml(data.term)}" instead</button>
+        </div>`;
+      $("fallbackSearchBtn").addEventListener("click", () => runRegularSearch(data.term, true));
+      return;
+    }
+
+    if (data.type === "listen_not_found") {
+      const lExt = getShortcutExts().listen;
+      showView("results");
+      resultsMeta.textContent = `Shortcut: ${data.raw}`;
+      resultsList.innerHTML = `
+        <div class="empty-state">
+          <p>No DuckAudios track matched <strong>${escapeHtml(data.raw)}</strong>.</p>
+          <p style="margin-top:8px;font-size:0.86rem;">Put an audio file inside <code>audio/</code> (use <code>-</code> or <code>_</code> instead of spaces with <code>.${escapeHtml(lExt)}</code>).</p>
           <button type="button" id="fallbackSearchBtn" class="secondary-btn" style="margin-top:14px;">Search for "${escapeHtml(data.term)}" instead</button>
         </div>`;
       $("fallbackSearchBtn").addEventListener("click", () => runRegularSearch(data.term, true));
@@ -1364,12 +1387,19 @@
     } else {
       browseZimGrid.innerHTML = data.zims.map((z) => {
         const disabled = !z.enabled || !z.open_url;
-        const href = z.open_url ? `href="${escapeHtml(z.open_url)}"` : "";
+        if (disabled) {
+          return `
+            <div class="browse-card disabled" aria-disabled="true">
+              <div class="browse-card-title">📚 ${escapeHtml(z.book_title || z.name)}</div>
+              <div class="browse-card-desc">${escapeHtml(z.filename)}</div>
+              <div class="browse-card-desc">${escapeHtml(z.size_label || "")} · ${z.enabled ? "Loading in Kiwix..." : "Hidden from search"}</div>
+            </div>`;
+        }
         return `
-          <a class="browse-card ${disabled ? "disabled" : ""}" ${href}>
+          <a class="browse-card" href="${escapeHtml(z.open_url)}">
             <div class="browse-card-title">📚 ${escapeHtml(z.book_title || z.name)}</div>
             <div class="browse-card-desc">${escapeHtml(z.filename)}</div>
-            <div class="browse-card-desc">${escapeHtml(z.size_label || "")} · ${z.enabled ? "Enabled in search" : "Hidden from search"}</div>
+            <div class="browse-card-desc">${escapeHtml(z.size_label || "")} · Enabled in search</div>
           </a>`;
       }).join("");
     }
@@ -1392,7 +1422,9 @@
             ? `Offline PDFs & docs (.${exts.read} · underscores/dashes → spaces)`
             : src.type === "duckmaps"
               ? `Offline maps & pins (.${exts.map} · MBTiles or tile folders)`
-              : `${src.filename || src.id}${src.size_label ? " · " + src.size_label : ""}`;
+              : src.type === "duckaudios"
+                ? `Offline audio (.${exts.listen} · underscores/dashes → spaces)`
+                : `${src.filename || src.id}${src.size_label ? " · " + src.size_label : ""}`;
       const icon = src.type === "html"
         ? "📄 "
         : src.type === "ducktube"
@@ -1401,7 +1433,9 @@
             ? "📖 "
             : src.type === "duckmaps"
               ? "🗺️ "
-              : "📚 ";
+              : src.type === "duckaudios"
+                ? "🎵 "
+                : "📚 ";
 
       row.innerHTML = `
         <span class="source-rank">#${index + 1}</span>
@@ -1472,6 +1506,7 @@
     vidsDirInput.value = appState.config.vids_dir || "";
     if (readsDirInput) readsDirInput.value = appState.config.reads_dir || "";
     if (mapsDirInput) mapsDirInput.value = appState.config.maps_dir || "";
+    if (audioDirInput) audioDirInput.value = appState.config.audio_dir || "";
     draftDuckTubeMode = appState.config.ducktube_mode === "advanced" ? "advanced" : "simple";
     draftDuckTubeFolders = Array.isArray(appState.config.ducktube_folders)
       ? appState.config.ducktube_folders.map((f) => ({ label: f.label || "", path: f.path || "" }))
@@ -1484,6 +1519,7 @@
     if (extWatchInput) extWatchInput.value = exts.watch;
     if (extReadInput) extReadInput.value = exts.read;
     if (extMapInput) extMapInput.value = exts.map;
+    if (extListenInput) extListenInput.value = exts.listen;
     const dim = Number(appState.config.home_wallpaper_dim ?? 35);
     wallpaperDimInput.value = String(dim);
     wallpaperDimValue.textContent = `${dim}%`;
@@ -1534,8 +1570,9 @@
         watch: cleanExt(extWatchInput, DEFAULT_EXTS.watch),
         read: cleanExt(extReadInput, DEFAULT_EXTS.read),
         map: cleanExt(extMapInput, DEFAULT_EXTS.map),
+        listen: cleanExt(extListenInput, DEFAULT_EXTS.listen),
       };
-      const extLabels = { html: "Local HTML", wiki: "Kiwix", watch: "DuckTube", read: "Little Reads", map: "DuckMaps" };
+      const extLabels = { html: "Local HTML", wiki: "Kiwix", watch: "DuckTube", read: "Little Reads", map: "DuckMaps", listen: "DuckAudios" };
       const seenExts = {};
       for (const [k, v] of Object.entries(shortcutExts)) {
         if (!EXT_RE.test(v)) {
@@ -1567,6 +1604,7 @@
         ducktube_folders: cleanedDtFolders,
         reads_dir: readsDirInput ? readsDirInput.value.trim() : "",
         maps_dir: mapsDirInput ? mapsDirInput.value.trim() : "",
+        audio_dir: audioDirInput ? audioDirInput.value.trim() : "",
         duplicate_label: duplicateLabelInput.value.trim(),
         shortcut_exts: shortcutExts,
         home_wallpaper_dim: Number(wallpaperDimInput.value),
@@ -1848,6 +1886,7 @@
       if (extWatchInput) extWatchInput.value = DEFAULT_EXTS.watch;
       if (extReadInput) extReadInput.value = DEFAULT_EXTS.read;
       if (extMapInput) extMapInput.value = DEFAULT_EXTS.map;
+      if (extListenInput) extListenInput.value = DEFAULT_EXTS.listen;
       showToast("Reset shortcut extensions to defaults (click Save Settings to apply).");
     });
   }
@@ -1945,7 +1984,13 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      wallpaperPopover.classList.add("hidden");
+      if (!wallpaperPopover.classList.contains("hidden")) {
+        wallpaperPopover.classList.add("hidden");
+      } else if (!settingsModal.classList.contains("hidden")) {
+        closeSettings();
+      } else if (!viewerOverlay.classList.contains("hidden")) {
+        closeViewer(false);
+      }
     }
   });
 
@@ -2019,7 +2064,7 @@
     e.preventDefault();
     const next = viewerUrlInput.value.trim();
     if (!next) return;
-    if (next.startsWith("http://") || next.startsWith("https://") || next.startsWith("/")) {
+    if (next.startsWith("http://") || next.startsWith("https://") || (next.startsWith("/") && !next.startsWith("//"))) {
       openInViewer(next, next);
     } else {
       closeViewer(false);
