@@ -2,6 +2,8 @@
 
 An offline, Google-style search engine and media hub that indexes local HTML folders, Kiwix `.zim` archives, videos, and documents in one place, complete with local video playback (**DuckTube**), an offline reader (**Little Reads**), customizable URL-style shortcuts, and optional **Ollama AI Mode**.
 
+> **Windows users:** Download **`OfflineMallards-Setup.exe`** from the [Releases page](https://github.com/wowboyweeduck/offline-mallards/releases) — no Python or `kiwix-serve` installation required!
+
 ## Still in development!
 
 This app is still in active development! I have checked for bugs and fixed most of them but if there's any bugs please notify me by putting the bug in issues!
@@ -31,16 +33,17 @@ When i was going to build it i ran into a wall sure i can code python and some h
 
 ## Requirements
 
-- Python 3.10+
-- `kiwix-serve` (from `kiwix-tools`)
-- [Ollama](https://ollama.com) (optional, only required for AI Mode)
+- **Windows Installer (`OfflineMallards-Setup.exe`):** Nothing! Python and `kiwix-serve` are bundled.
+- **Running from source:** Python 3.10+ and `kiwix-serve` (from `kiwix-tools`)
+- **Optional:** [Ollama](https://ollama.com) (only required for AI Mode)
 
 ## How to Use
 
 ### Easy Install (Windows Installer)
-1. Run `OfflineMallards-Setup.exe` from Releases (no Python or `kiwix-serve` install required).
+1. Download **`OfflineMallards-Setup.exe`** from the [Releases page](https://github.com/wowboyweeduck/offline-mallards/releases) and run it (no Python or `kiwix-serve` install required).
 2. Launch **Offline Mallards** from the Start Menu or Desktop shortcut. It automatically opens in your browser and adds a system tray icon (**Open Offline Mallards**, **Open My Folder**, **Quit**).
 3. Your personal library lives in `Documents\OfflineMallards\` (`html_files/`, `vids/`, `reads/`, `wallpapers/`, `config.json`), so updates never wipe your files.
+4. Click the gear icon (**Settings**) and use **Browse…** to pick your Kiwix `.zim`, HTML, video, or reading folders.
 
 ### Building the Windows Installer (Developers)
 ```powershell
