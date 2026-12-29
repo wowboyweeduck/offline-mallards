@@ -1,8 +1,62 @@
-Offline Mallards — What's New in This Update
-=============================================
+Offline Mallards — What's New in v2.2.0
+=======================================
 
-This update focuses on making Offline Mallards much easier for everyday users
-to install, set up, and use—no terminal or coding knowledge required.
+This release adds DuckAudios (a full offline audio player with sample tracks)
+plus a round of release-grade bug fixes, security hardening, and polish across
+the entire app.
+
+
+What's New in v2.2.0
+--------------------
+
+1. DuckAudios: Offline Audio Player & Sample Tracks
+- Added DuckAudios at /duckaudios (also reachable via duckaudios.com or
+  <track>.listen shortcuts, plus top bar and home buttons).
+- Now Playing deck with live Web Audio API equalizer visualizer, seek
+  scrubber, volume/mute controls, playback speed (0.75x-2x), shuffle,
+  repeat (Off / All / One), and keyboard shortcuts (Space, Left/Right, N/P,
+  M, S, R).
+- All Tracks and Albums views with format and album filters, live search,
+  storage breakdown bar, and light/dark theme sync with Offline Mallards.
+- Automatic album grouping from subfolders and optional track/album cover
+  art (.jpg, .jpeg, .png, .webp matching the track name or cover/folder/
+  album/artwork/front).
+- HTTP 206 byte-range streaming at /audio/<path> and explicit audio MIME
+  types (.mp3, .wav, .flac, .ogg, .opus, .m4a, .aac, .weba, .wma; note that
+  browser playback depends on codec support).
+- Configurable audio/ folder with Browse... picker, customizable .listen
+  shortcut extension, and DuckAudios source priority in unified search.
+- Bundled 4 starter stereo WAV tracks in audio/ (Ambient, Chiptune, Lo-Fi),
+  automatically seeded to Documents\OfflineMallards\audio on first run in
+  Windows installer builds.
+
+2. Release Bug Fixes, Security & Stability
+- Fixed audio_dir missing from /api/config so custom DuckAudios folder paths
+  are no longer wiped on Save Settings.
+- Fixed .listen shortcuts not routing through /api/resolve.
+- Fixed DuckAudios theme sync to read/persist via /api/config, added request
+  sequencing, deduped search/submit requests, fixed deep-link handling,
+  added audio error/play-rejection handling, fixed AudioContext leaks, fixed
+  Space/Ctrl keyboard conflicts, and separated empty-library vs 0-match
+  filter states with a Clear filters button.
+- Sandboxed /html/ and /reads/ pages inside the built-in viewer iframe,
+  rejected protocol-relative // URLs in the viewer bar, added
+  X-Content-Type-Options: nosniff on media streaming, restricted /audio/ to
+  audio and image extensions, sandboxed direct /reads/ HTML/SVG responses,
+  and extended origin/referer checks to /audio/, /media/, and /wallpapers/.
+- Guarded home_wallpaper_dim and kiwix_port parsing against malformed config
+  values, rejected NaN/Infinity map pin coordinates, and improved filename
+  search matching across DuckAudios, Little Reads, and DuckMaps.
+- Improved responsive topbar wrapping on narrow screens, disabled
+  non-interactive Browse ZIM cards, added Escape closing for Settings and
+  Viewer overlays, preserved saved pin zoom when editing in DuckMaps, and
+  fixed DuckTube/Little Reads search clear and filtered empty states.
+- Updated installer version to 2.2.0 in packaging/installer.iss and bundled
+  starter audio/ tracks in packaging/OfflineMallards.spec.
+
+
+Previous Release Notes
+======================
 
 
 1. Windows .exe Installer Setup (No Python or kiwix-serve Needed!)
