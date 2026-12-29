@@ -343,9 +343,10 @@
       .split("/")[0]
       .toLowerCase();
     const exts = getShortcutExts();
-    if (cleaned.endsWith("." + exts.html) || cleaned.endsWith("." + exts.wiki)) return true;
+    const hasPrefix = (ext) => cleaned.endsWith("." + ext) && cleaned.length > ext.length + 1;
+    if (hasPrefix(exts.html) || hasPrefix(exts.wiki)) return true;
     // watch and read shortcuts require dashes/underscores instead of spaces
-    if ((cleaned.endsWith("." + exts.watch) || cleaned.endsWith("." + exts.read)) && !/\s/.test(cleaned)) {
+    if ((hasPrefix(exts.watch) || hasPrefix(exts.read)) && !/\s/.test(cleaned)) {
       return true;
     }
     return false;
@@ -661,20 +662,24 @@
   }
 
   function splitThinkTags(raw) {
-    let thinking = "";
+    const thinkingParts = [];
     let content = raw || "";
-    const openIdx = content.indexOf("<think>");
-    if (openIdx !== -1) {
+    while (true) {
+      const openIdx = content.indexOf("<think>");
+      if (openIdx === -1) break;
       const closeIdx = content.indexOf("</think>", openIdx + 7);
       if (closeIdx !== -1) {
-        thinking = content.slice(openIdx + 7, closeIdx).trim();
-        content = (content.slice(0, openIdx) + content.slice(closeIdx + 8)).trimStart();
+        const part = content.slice(openIdx + 7, closeIdx).trim();
+        if (part) thinkingParts.push(part);
+        content = content.slice(0, openIdx) + content.slice(closeIdx + 8);
       } else {
-        thinking = content.slice(openIdx + 7);
+        const part = content.slice(openIdx + 7);
+        if (part) thinkingParts.push(part);
         content = content.slice(0, openIdx);
+        break;
       }
     }
-    return { thinking, content };
+    return { thinking: thinkingParts.join("\n\n").trim(), content: content.trimStart() };
   }
 
   function renderInlineMarkdown(escaped, sources) {
@@ -737,8 +742,8 @@
     const useLatex = getAiMathMode() === "latex" && window.katex && typeof window.katex.renderToString === "function";
 
     let text = String(rawText).replace(/\r\n/g, "\n");
-    text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
-      const token = `@@CODEBLOCK_${codeBlocks.length}@@`;
+    text = text.replace(/```[^\n]*\n([\s\S]*?)```/g, (_m, code) => {
+      const token = `\n@@CODEBLOCK_${codeBlocks.length}@@\n`;
       codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
       return token;
     });

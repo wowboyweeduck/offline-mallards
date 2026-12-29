@@ -214,6 +214,7 @@
       dtQualityMenu.querySelectorAll(".dt-quality-option").forEach((opt) => {
         const active = opt.dataset.res === res;
         opt.classList.toggle("active", active);
+        opt.setAttribute("aria-checked", active ? "true" : "false");
         const check = opt.querySelector(".dt-q-check");
         if (check) check.textContent = active ? "✓" : "";
       });
@@ -288,6 +289,7 @@
       (activeResFilter !== "all" && video.qualities[activeResFilter] && activeResFilter) ||
       video.default_resolution;
 
+    currentQuality = chosen;
     renderQualityButtons(video);
     switchQuality(chosen, false);
     renderUpNext();

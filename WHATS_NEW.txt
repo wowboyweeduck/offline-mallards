@@ -69,7 +69,15 @@ to install, set up, and use—no terminal or coding knowledge required.
   DuckTube, and Little Reads to prevent broken UI and markdown link XSS.
 - Initialized DuckTube Advanced folder routes on startup and updated the
   DuckTube shortcut error hint to match Simple/Advanced modes.
-- Fixed -KiwixDir binary staging in packaging\build_installer.ps1.
+- Fixed -KiwixDir binary staging in packaging\build_installer.ps1 and added
+  automatic detection of per-user Inno Setup 6 installations.
+- Fixed DuckTube legacy 360p/480p/720p auto-migration, video ID collisions,
+  thumbnail key matching, and quality menu aria-checked state.
+- Fixed newly dropped .zim files not automatically loading into kiwix-serve
+  without toggling them off and back on.
+- Fixed bare shortcut extensions (e.g. ".com" or ".wiki") triggering empty
+  lookups, and improved Markdown fenced code block and multiple <think> tag
+  parsing.
 
 
 5. Docs & Build Cleanup

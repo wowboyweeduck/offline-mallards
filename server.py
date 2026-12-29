@@ -408,6 +408,7 @@ class DuckSearchApp:
         self.kiwix_running_key: tuple[Any, ...] = ()
         self._kiwix_enabled_paths: list[str] = []
         self._ducktube_folder_map: dict[str, Path] = {}
+        self._has_explicit_ducktube_mode: bool = False
         self.config: dict[str, Any] = self._load_config()
         ensure_data_dir_seeded()
         self._migrate_ducktube_config()
@@ -470,10 +471,12 @@ class DuckSearchApp:
 
     def _load_config(self) -> dict[str, Any]:
         defaults = self._default_config()
+        self._has_explicit_ducktube_mode = False
         if CONFIG_PATH.exists():
             try:
                 loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict):
+                    self._has_explicit_ducktube_mode = loaded.get("ducktube_mode") in ("simple", "advanced")
                     defaults.update(loaded)
             except Exception as exc:
                 print(f"[warn] Could not read config.json: {exc}", file=sys.stderr)
@@ -499,7 +502,7 @@ class DuckSearchApp:
 
     def _migrate_ducktube_config(self) -> None:
         """Preserve legacy 360p/480p/720p subfolders if an existing config lacks ducktube_mode."""
-        if "ducktube_mode" in self.config and self.config["ducktube_mode"] in ("simple", "advanced"):
+        if self._has_explicit_ducktube_mode:
             return
         vids_dir = resolve_dir(self.config.get("vids_dir", DEFAULT_VIDS_DIR))
         legacy_folders: list[dict[str, str]] = []
@@ -516,6 +519,8 @@ class DuckSearchApp:
         if has_legacy_videos:
             self.config["ducktube_mode"] = "advanced"
             self.config["ducktube_folders"] = legacy_folders
+            if CONFIG_PATH.exists():
+                self._save_config()
         else:
             self.config["ducktube_mode"] = "simple"
             if not isinstance(self.config.get("ducktube_folders"), list):
@@ -737,10 +742,12 @@ class DuckSearchApp:
             if vids_dir.is_dir():
                 for child in vids_dir.iterdir():
                     if child.is_file() and child.suffix.lower() in THUMB_EXTS:
-                        root_thumbs[normalize_title(child.stem)] = "/media/_root/" + urllib.parse.quote(child.name)
+                        tkey = normalize_title(child.stem) or child.stem.lower()
+                        root_thumbs[tkey] = "/media/_root/" + urllib.parse.quote(child.name)
         except OSError:
             pass
 
+        used_ids: set[str] = set()
         for bucket_id, res, res_dir in scan_buckets:
             if res not in res_order:
                 res_order.append(res)
@@ -756,7 +763,8 @@ class DuckSearchApp:
             if res_entries:
                 for child in res_entries:
                     if child.is_file() and child.suffix.lower() in THUMB_EXTS:
-                        res_thumbs[normalize_title(child.stem)] = f"/media/{bucket_id}/" + urllib.parse.quote(child.name)
+                        tkey = normalize_title(child.stem) or child.stem.lower()
+                        res_thumbs[tkey] = f"/media/{bucket_id}/" + urllib.parse.quote(child.name)
 
                 for child in sorted(res_entries, key=lambda p: p.name.lower()):
                     if not child.is_file() or child.name.startswith("."):
@@ -789,8 +797,15 @@ class DuckSearchApp:
                         vid_key = candidate
 
                     if vid_key not in grouped:
+                        base_id = vid_key.replace(" ", "-") or urllib.parse.quote(child.stem)
+                        vid_id = base_id
+                        suffix_num = 2
+                        while vid_id in used_ids:
+                            vid_id = f"{base_id}-{suffix_num}"
+                            suffix_num += 1
+                        used_ids.add(vid_id)
                         grouped[vid_key] = {
-                            "id": vid_key.replace(" ", "-") or urllib.parse.quote(child.stem),
+                            "id": vid_id,
                             "title": humanize_name(child.stem),
                             "stem": child.stem,
                             "thumb_url": thumb_url,
@@ -1073,6 +1088,28 @@ class DuckSearchApp:
             self.config["sources"] = new_sources
             if save and changed:
                 self._save_config()
+
+    def ensure_kiwix_synced_async(self) -> None:
+        """If enabled ZIMs changed (e.g. newly dropped files), restart kiwix-serve in background."""
+        with self.lock:
+            kiwix_dir = resolve_dir(self.config["kiwix_dir"])
+            enabled_zims: list[str] = []
+            for src in self.config.get("sources", []):
+                if src.get("type") == "zim" and src.get("enabled", True):
+                    p = kiwix_dir / src["filename"]
+                    if p.is_file():
+                        enabled_zims.append(str(p))
+            desired_key = (int(self.config.get("kiwix_port", 8081)), tuple(enabled_zims))
+            if desired_key == self.kiwix_running_key and (
+                not enabled_zims or (self.kiwix_proc and self.kiwix_proc.poll() is None)
+            ):
+                return
+        threading.Thread(
+            target=self._ensure_kiwix_running,
+            kwargs={"force": False},
+            daemon=True,
+            name="kiwix-resync",
+        ).start()
 
     def _stop_kiwix(self) -> None:
         with self.lock:
@@ -1533,8 +1570,7 @@ class DuckSearchApp:
             ]
             needs_kiwix_restart = new_kiwix_dir != old_kiwix_dir or set(new_enabled) != set(old_enabled)
 
-        if needs_kiwix_restart:
-            self._ensure_kiwix_running(force=True)
+        self._ensure_kiwix_running(force=needs_kiwix_restart)
 
         return self.get_public_state()
 
@@ -1774,6 +1810,8 @@ class DuckSearchApp:
 
         if low.endswith(html_suffix):
             name = stripped[: -len(html_suffix)].strip()
+            if not name:
+                return {"type": "search", "raw": cleaned}
             norm = normalize_title(name)
             if norm in ("ducktube", "duck tube"):
                 return {
@@ -1862,6 +1900,8 @@ class DuckSearchApp:
 
         if low.endswith(wiki_suffix):
             term_raw = stripped[: -len(wiki_suffix)].strip()
+            if not term_raw:
+                return {"type": "search", "raw": cleaned}
             term = re.sub(r"[_\-]+", " ", term_raw).strip()
             norm = normalize_title(term)
             self._maybe_refresh_kiwix_catalog()
@@ -2343,6 +2383,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/config":
             APP.sync_sources()
+            APP.ensure_kiwix_synced_async()
             self._send_json(APP.get_public_state())
             return
         if path == "/api/search":

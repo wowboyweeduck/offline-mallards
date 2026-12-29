@@ -54,8 +54,17 @@ try {
 # 4. Build OfflineMallards-Setup.exe with Inno Setup
 $Iscc = Get-Command iscc -ErrorAction SilentlyContinue
 if (-not $Iscc) {
-    $DefaultIscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-    if (Test-Path $DefaultIscc) { $Iscc = Get-Item $DefaultIscc }
+    $Candidates = @(
+        "${env:LOCALAPPDATA}\Programs\Inno Setup 6\ISCC.exe",
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+    )
+    foreach ($Candidate in $Candidates) {
+        if ($Candidate -and (Test-Path $Candidate)) {
+            $Iscc = Get-Item $Candidate
+            break
+        }
+    }
 }
 if ($Iscc) {
     $IsccPath = if ($Iscc.Source) { $Iscc.Source } else { $Iscc.FullName }

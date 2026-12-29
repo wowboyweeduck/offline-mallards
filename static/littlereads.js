@@ -115,8 +115,8 @@
     const codeBlocks = [];
     const inlineCodes = [];
     let text = String(raw || "").replace(/\r\n/g, "\n");
-    text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
-      const token = `@@LR_CODE_${codeBlocks.length}@@`;
+    text = text.replace(/```[^\n]*\n([\s\S]*?)```/g, (_m, code) => {
+      const token = `\n@@LR_CODE_${codeBlocks.length}@@\n`;
       codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
       return token;
     });
