@@ -1,3 +1,4 @@
+<img width="1664" height="914" alt="Screenshot 2026-12-29 000753" src="https://github.com/user-attachments/assets/79589271-ec42-4b4e-83ff-8c9af4c1d762" />
 # Offline Mallards
 
 An offline, Google-style search engine and media hub that indexes local HTML folders, Kiwix `.zim` archives, videos, and documents in one place, complete with local video playback (**DuckTube**), an offline reader (**Little Reads**), customizable URL-style shortcuts, and optional **Ollama AI Mode**.
