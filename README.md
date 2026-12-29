@@ -1,4 +1,3 @@
-<img width="1664" height="914" alt="Screenshot 2026-12-29 000753" src="https://github.com/user-attachments/assets/79589271-ec42-4b4e-83ff-8c9af4c1d762" />
 # Offline Mallards
 
 An offline, Google-style search engine and media hub that indexes local HTML folders, Kiwix `.zim` archives, videos, and documents in one place, complete with local video playback (**DuckTube**), an offline reader (**Little Reads**), customizable URL-style shortcuts, and optional **Ollama AI Mode**.
@@ -16,7 +15,8 @@ I once used kiwix and thought it was a very good offline search engine but the o
 ### How i built this
 
 When i was going to build it i ran into a wall sure i can code python and some html css and javascript so i left the project for a while. But then i realized how good this idea could have been for most people with limited internet. I pitched my ideas and features to gemini and it made the project. After i co created Offline mallards with ai decided to make it open source knowing that most people would want to add more stuff or remake it or do whatever they want to it. To clarify i make the ideas and more i just leave the coding to gemini
-
+## example of default homescreen
+<img width="1679" height="915" alt="Screenshot 2026-12-29 001111" src="https://github.com/user-attachments/assets/a6e1297d-4c3a-4354-b698-c52e8afb036d" />
 
 
 ## Features
