@@ -64,8 +64,38 @@ to install, set up, and use—no terminal or coding knowledge required.
   priority settings, plus a configurable maps/ folder with Browse... picker.
 
 
-5. Bug Fixes, Security & Stability Improvements
+5. AI Mode Relevance Judge
+--------------------------
+- Added a fast, non-thinking Ollama relevance judge step during AI Mode Kiwix
+  search. It checks up to 6 candidate results (titles + short snippets) and
+  drops unrelated articles before fetching full page text for all kept
+  sources (instead of only the raw top 3).
+- Parallelized multi-query AI Kiwix searches so slow or unresponsive
+  kiwix-serve requests don't stall chat sequentially.
+- Fixed NDJSON stream flushing so the final chunk is never dropped, stopped
+  errored partial replies from being saved into chat history, guarded
+  against submitting while streaming, and hid empty Kiwix source headers.
+
+
+6. Bug Fixes, Security & Stability Improvements
 -----------------------------------------------
+- Fixed update_config() mutating in-memory config/registries before
+  shortcut_exts and ollama_url validation finishes (prevents partial state
+  corruption on HTTP 400).
+- Fixed ensure_kiwix_synced_async() spawning unbounded retry threads when
+  kiwix-serve is missing or crashes on startup (added in-flight guard and
+  30s retry cooldown).
+- Fixed Kiwix catalog prefix matching to prefer the longest matching ZIM
+  stem and fixed nested <div>/<cite> tags truncating Kiwix search snippets.
+- Fixed set_home_wallpaper() to write the new image and save config before
+  deleting the previous file, and return HTTP 500 JSON on write errors.
+- Added safe fallback port parsing (8080/8081) in server.py and
+  launcher.py for malformed config.json values.
+- Added request sequencing across DuckMaps, DuckTube, and Little Reads so
+  stale fetch responses can't overwrite newer searches, fixed DuckMaps
+  pointercancel clicks and pin double-submit, added theme rollback and
+  missing-field guards, tightened Little Reads markdown link matching, and
+  fixed AI Mode view state desync on Back/logo navigation.
 - Auto-fallback to a free local port if another app is already using port
   8080, and wait for server readiness before opening the browser.
 - Hardened local API security with CSRF/Origin/Referer checks and request
@@ -102,7 +132,7 @@ to install, set up, and use—no terminal or coding knowledge required.
   parsing.
 
 
-6. Docs & Build Cleanup
+7. Docs & Build Cleanup
 -----------------------
 - Updated README.md with "Easy Install (Windows Installer)" and developer
   build instructions for OfflineMallards-Setup.exe.
