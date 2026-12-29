@@ -1820,3 +1820,74 @@ html[data-theme="dark"] .ollama-status-badge.ok {
 html[data-theme="dark"] .ollama-status-badge.err {
   color: #f28b82;
 }
+
+/* Custom Shortcut Extensions */
+.ext-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ext-reset-btn {
+  padding: 5px 11px;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.ext-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+@media (max-width: 520px) {
+  .ext-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ext-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ext-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ext-input-wrap {
+  display: flex;
+  align-items: center;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.ext-input-wrap:focus-within {
+  border-color: var(--accent, #2563eb);
+}
+
+.ext-dot {
+  padding: 7px 4px 7px 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.ext-input-wrap input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 7px 10px 7px 2px;
+  font-size: 0.9rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  outline: none;
+}

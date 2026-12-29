@@ -70,7 +70,32 @@
   const kiwixDirInput = $("kiwixDirInput");
   const htmlDirInput = $("htmlDirInput");
   const vidsDirInput = $("vidsDirInput");
+  const readsDirInput = $("readsDirInput");
   const duplicateLabelInput = $("duplicateLabelInput");
+  const extHtmlInput = $("extHtmlInput");
+  const extWikiInput = $("extWikiInput");
+  const extWatchInput = $("extWatchInput");
+  const extReadInput = $("extReadInput");
+  const resetExtsBtn = $("resetExtsBtn");
+  const DEFAULT_EXTS = { html: "com", wiki: "wiki", watch: "watch", read: "read" };
+  const EXT_RE = /^[a-z0-9]{1,20}$/;
+
+  function getShortcutExts() {
+    const raw = appState?.config?.shortcut_exts || {};
+    return {
+      html: EXT_RE.test(raw.html || "") ? raw.html : DEFAULT_EXTS.html,
+      wiki: EXT_RE.test(raw.wiki || "") ? raw.wiki : DEFAULT_EXTS.wiki,
+      watch: EXT_RE.test(raw.watch || "") ? raw.watch : DEFAULT_EXTS.watch,
+      read: EXT_RE.test(raw.read || "") ? raw.read : DEFAULT_EXTS.read,
+    };
+  }
+
+  function syncSearchPlaceholders() {
+    if (aiModeActive) return;
+    const exts = getShortcutExts();
+    homeSearchInput.placeholder = `Search or try duck_soccer.${exts.html} or duck.${exts.wiki}...`;
+    headerSearchInput.placeholder = `Search or type duck_soccer.${exts.html} / duck.${exts.wiki}...`;
+  }
   const sourcesList = $("sourcesList");
   const kiwixNotice = $("kiwixNotice");
   const themeLightBtn = $("themeLightBtn");
@@ -306,7 +331,13 @@
       .replace(/^www\./i, "")
       .split("/")[0]
       .toLowerCase();
-    return cleaned.endsWith(".com") || cleaned.endsWith(".wiki");
+    const exts = getShortcutExts();
+    if (cleaned.endsWith("." + exts.html) || cleaned.endsWith("." + exts.wiki)) return true;
+    // watch and read shortcuts require dashes/underscores instead of spaces
+    if ((cleaned.endsWith("." + exts.watch) || cleaned.endsWith("." + exts.read)) && !/\s/.test(cleaned)) {
+      return true;
+    }
+    return false;
   }
 
   async function runShortcut(raw, pushUrl = true) {
@@ -342,9 +373,37 @@
       return;
     }
 
-    if (data.type === "html_redirect") {
+    if (data.type === "html_redirect" || data.type === "watch_redirect" || data.type === "read_redirect") {
       showToast(`Opening ${data.name}...`);
       openInViewer(data.url, data.raw);
+      return;
+    }
+
+    if (data.type === "watch_not_found") {
+      const wExt = getShortcutExts().watch;
+      showView("results");
+      resultsMeta.textContent = `Shortcut: ${data.raw}`;
+      resultsList.innerHTML = `
+        <div class="empty-state">
+          <p>No DuckTube video matched <strong>${escapeHtml(data.raw)}</strong>.</p>
+          <p style="margin-top:8px;font-size:0.86rem;">Put a video inside <code>vids/360p/</code>, <code>480p/</code>, or <code>720p/</code> (use <code>-</code> or <code>_</code> instead of spaces with <code>.${escapeHtml(wExt)}</code>).</p>
+          <button type="button" id="fallbackSearchBtn" class="secondary-btn" style="margin-top:14px;">Search for "${escapeHtml(data.term)}" instead</button>
+        </div>`;
+      $("fallbackSearchBtn").addEventListener("click", () => runRegularSearch(data.term, true));
+      return;
+    }
+
+    if (data.type === "read_not_found") {
+      const rExt = getShortcutExts().read;
+      showView("results");
+      resultsMeta.textContent = `Shortcut: ${data.raw}`;
+      resultsList.innerHTML = `
+        <div class="empty-state">
+          <p>No Little Reads file matched <strong>${escapeHtml(data.raw)}</strong>.</p>
+          <p style="margin-top:8px;font-size:0.86rem;">Put a PDF or document inside <code>reads/</code> (use <code>-</code> or <code>_</code> instead of spaces with <code>.${escapeHtml(rExt)}</code>).</p>
+          <button type="button" id="fallbackSearchBtn" class="secondary-btn" style="margin-top:14px;">Search for "${escapeHtml(data.term)}" instead</button>
+        </div>`;
+      $("fallbackSearchBtn").addEventListener("click", () => runRegularSearch(data.term, true));
       return;
     }
 
@@ -405,6 +464,7 @@
       applyTheme(appState.config.theme);
       applyHomeWallpaper();
       syncAiAvailability();
+      syncSearchPlaceholders();
       const s = appState.stats;
       statusLine.textContent = `${s.html_app_count} HTML app${s.html_app_count === 1 ? "" : "s"} · ${s.enabled_zim_count}/${s.zim_count} Kiwix archives enabled (${s.zim_total_size})`;
       return appState;
@@ -482,12 +542,13 @@
     headerAiModeBtn.setAttribute("aria-pressed", String(aiModeActive));
     homeSearchForm.classList.toggle("ai-active", aiModeActive);
     headerSearchForm.classList.toggle("ai-active", aiModeActive);
+    const exts = getShortcutExts();
     homeSearchInput.placeholder = aiModeActive
       ? "Ask AI anything..."
-      : "Search or try duck_soccer.com or duck.wiki...";
+      : `Search or try duck_soccer.${exts.html} or duck.${exts.wiki}...`;
     headerSearchInput.placeholder = aiModeActive
       ? "Ask AI anything..."
-      : "Search or type duck_soccer.com / duck.wiki...";
+      : `Search or type duck_soccer.${exts.html} / duck.${exts.wiki}...`;
   }
 
   function syncAiToolbar() {
@@ -1254,15 +1315,27 @@
       row.draggable = true;
       row.dataset.index = String(index);
 
+      const exts = getShortcutExts();
       const subtitle = src.type === "html"
-        ? "Folder names (underscores → spaces)"
-        : `${src.filename || src.id}${src.size_label ? " · " + src.size_label : ""}`;
+        ? `Folder names (.${exts.html} · underscores/dashes → spaces)`
+        : src.type === "ducktube"
+          ? `Offline videos (.${exts.watch} · underscores/dashes → spaces)`
+          : src.type === "littlereads"
+            ? `Offline PDFs & docs (.${exts.read} · underscores/dashes → spaces)`
+            : `${src.filename || src.id}${src.size_label ? " · " + src.size_label : ""}`;
+      const icon = src.type === "html"
+        ? "📄 "
+        : src.type === "ducktube"
+          ? "▶ "
+          : src.type === "littlereads"
+            ? "📖 "
+            : "📚 ";
 
       row.innerHTML = `
         <span class="source-rank">#${index + 1}</span>
         <input type="checkbox" ${src.enabled ? "checked" : ""} aria-label="Enable ${escapeHtml(src.name)}" />
         <div class="source-info">
-          <div class="source-name">${src.type === "html" ? "📄 " : "📚 "}${escapeHtml(src.book_title || src.name)}</div>
+          <div class="source-name">${icon}${escapeHtml(src.book_title || src.name)}</div>
           <div class="source-sub">${escapeHtml(subtitle)}</div>
         </div>
         <div class="order-btns">
@@ -1321,7 +1394,13 @@
     kiwixDirInput.value = appState.config.kiwix_dir;
     htmlDirInput.value = appState.config.html_dir;
     vidsDirInput.value = appState.config.vids_dir || "";
+    if (readsDirInput) readsDirInput.value = appState.config.reads_dir || "";
     duplicateLabelInput.value = appState.config.duplicate_label;
+    const exts = getShortcutExts();
+    if (extHtmlInput) extHtmlInput.value = exts.html;
+    if (extWikiInput) extWikiInput.value = exts.wiki;
+    if (extWatchInput) extWatchInput.value = exts.watch;
+    if (extReadInput) extReadInput.value = exts.read;
     const dim = Number(appState.config.home_wallpaper_dim ?? 35);
     wallpaperDimInput.value = String(dim);
     wallpaperDimValue.textContent = `${dim}%`;
@@ -1365,12 +1444,35 @@
     saveBtn.disabled = true;
     saveBtn.textContent = "Saving...";
     try {
+      const cleanExt = (el, fallback) => (el ? el.value : fallback).trim().replace(/^\.+/, "").toLowerCase();
+      const shortcutExts = {
+        html: cleanExt(extHtmlInput, DEFAULT_EXTS.html),
+        wiki: cleanExt(extWikiInput, DEFAULT_EXTS.wiki),
+        watch: cleanExt(extWatchInput, DEFAULT_EXTS.watch),
+        read: cleanExt(extReadInput, DEFAULT_EXTS.read),
+      };
+      const extLabels = { html: "Local HTML", wiki: "Kiwix", watch: "DuckTube", read: "Little Reads" };
+      const seenExts = {};
+      for (const [k, v] of Object.entries(shortcutExts)) {
+        if (!EXT_RE.test(v)) {
+          showToast(`${extLabels[k]} extension must be 1–20 letters or numbers with no spaces.`);
+          return;
+        }
+        if (seenExts[v]) {
+          showToast(`Duplicate extension ".${v}": ${extLabels[k]} and ${extLabels[seenExts[v]]} must be different.`);
+          return;
+        }
+        seenExts[v] = k;
+      }
+
       const payload = {
         theme: draftTheme,
         kiwix_dir: kiwixDirInput.value.trim(),
         html_dir: htmlDirInput.value.trim(),
         vids_dir: vidsDirInput.value.trim(),
+        reads_dir: readsDirInput ? readsDirInput.value.trim() : "",
         duplicate_label: duplicateLabelInput.value.trim(),
+        shortcut_exts: shortcutExts,
         home_wallpaper_dim: Number(wallpaperDimInput.value),
         ollama_enabled: ollamaEnabledToggle.checked,
         ollama_url: ollamaUrlInput.value.trim(),
@@ -1522,6 +1624,15 @@
   $("closeSettingsBtn").addEventListener("click", closeSettings);
   $("cancelSettingsBtn").addEventListener("click", closeSettings);
   $("saveSettingsBtn").addEventListener("click", saveSettings);
+  if (resetExtsBtn) {
+    resetExtsBtn.addEventListener("click", () => {
+      if (extHtmlInput) extHtmlInput.value = DEFAULT_EXTS.html;
+      if (extWikiInput) extWikiInput.value = DEFAULT_EXTS.wiki;
+      if (extWatchInput) extWatchInput.value = DEFAULT_EXTS.watch;
+      if (extReadInput) extReadInput.value = DEFAULT_EXTS.read;
+      showToast("Reset shortcut extensions to defaults (click Save Settings to apply).");
+    });
+  }
 
   settingsModal.addEventListener("click", (e) => {
     if (e.target === settingsModal) closeSettings();

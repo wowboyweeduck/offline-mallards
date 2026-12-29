@@ -13,6 +13,9 @@ import html
 import json
 import mimetypes
 mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("text/markdown", ".md")
+mimetypes.add_type("text/markdown", ".markdown")
+mimetypes.add_type("application/pdf", ".pdf")
 import os
 import re
 import shutil
@@ -50,10 +53,26 @@ def get_default_kiwix_dir() -> str:
 DEFAULT_KIWIX_DIR = get_default_kiwix_dir()
 DEFAULT_HTML_DIR = str(BASE_DIR / "html_files")
 DEFAULT_VIDS_DIR = str(BASE_DIR / "vids")
+DEFAULT_READS_DIR = str(BASE_DIR / "reads")
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+DEFAULT_SHORTCUT_EXTS = {
+    "html": "com",
+    "wiki": "wiki",
+    "watch": "watch",
+    "read": "read",
+}
+SHORTCUT_EXT_RE = re.compile(r"^[a-z0-9]{1,20}$")
 DUCKTUBE_RESOLUTIONS = ("360p", "480p", "720p")
 VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".ogv"}
 THUMB_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+READ_TEXT_EXTS = {".txt", ".log", ".csv", ".json"}
+READ_MD_EXTS = {".md", ".markdown"}
+READ_PDF_EXTS = {".pdf"}
+READ_HTML_EXTS = {".html", ".htm"}
+READ_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"}
+READ_DOC_EXTS = READ_PDF_EXTS | READ_MD_EXTS | READ_TEXT_EXTS | READ_HTML_EXTS
+READ_ALL_EXTS = READ_DOC_EXTS | READ_IMAGE_EXTS
+READ_CATEGORIES = ("pdf", "markdown", "text", "html", "image")
 
 
 def humanize_name(raw: str) -> str:
@@ -259,6 +278,7 @@ class DuckSearchApp:
         self._kiwix_enabled_paths: list[str] = []
         self.config: dict[str, Any] = self._load_config()
         self.ensure_vids_dirs()
+        self.ensure_reads_dir()
         self.sync_sources()
         self._ensure_kiwix_running(force=True)
 
@@ -267,8 +287,10 @@ class DuckSearchApp:
             "kiwix_dir": DEFAULT_KIWIX_DIR,
             "html_dir": DEFAULT_HTML_DIR,
             "vids_dir": DEFAULT_VIDS_DIR,
+            "reads_dir": DEFAULT_READS_DIR,
             "theme": "light",
             "duplicate_label": "Show other results with same name",
+            "shortcut_exts": dict(DEFAULT_SHORTCUT_EXTS),
             "home_wallpaper": "",
             "home_wallpaper_dim": 35,
             "home_bg_mode": "default",
@@ -286,7 +308,19 @@ class DuckSearchApp:
                     "type": "html",
                     "name": "Local HTML Files",
                     "enabled": True,
-                }
+                },
+                {
+                    "id": "ducktube",
+                    "type": "ducktube",
+                    "name": "DuckTube Videos",
+                    "enabled": True,
+                },
+                {
+                    "id": "littlereads",
+                    "type": "littlereads",
+                    "name": "Little Reads",
+                    "enabled": True,
+                },
             ],
         }
 
@@ -327,6 +361,147 @@ class DuckSearchApp:
         except OSError as exc:
             print(f"[warn] Could not create DuckTube folders in {vids_dir}: {exc}", file=sys.stderr)
         return vids_dir
+
+    def ensure_reads_dir(self) -> Path:
+        reads_dir = resolve_dir(self.config.get("reads_dir", DEFAULT_READS_DIR))
+        try:
+            reads_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"[warn] Could not create Little Reads folder at {reads_dir}: {exc}", file=sys.stderr)
+        return reads_dir
+
+    def _classify_read(self, suffix: str) -> tuple[str, str]:
+        ext = suffix.lower()
+        if ext in READ_PDF_EXTS:
+            return ("pdf", "PDF")
+        if ext in READ_MD_EXTS:
+            return ("markdown", "MD")
+        if ext in READ_TEXT_EXTS:
+            return ("text", ext.lstrip(".").upper() or "TXT")
+        if ext in READ_HTML_EXTS:
+            return ("html", "HTML")
+        return ("image", ext.lstrip(".").upper() or "IMG")
+
+    def discover_reads(self, query: str = "") -> dict[str, Any]:
+        reads_dir = self.ensure_reads_dir()
+        cat_stats: dict[str, dict[str, Any]] = {
+            c: {"category": c, "count": 0, "bytes": 0, "size_label": format_bytes(0)}
+            for c in READ_CATEGORIES
+        }
+        items: list[dict[str, Any]] = []
+        shelves_set: set[str] = set()
+        total_bytes = 0
+
+        # Collect non-hidden files grouped by parent directory so matching covers can be paired
+        dir_entries: dict[Path, list[Path]] = {}
+        try:
+            for root, dirs, files in os.walk(reads_dir):
+                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                root_path = Path(root)
+                visible_files = [root_path / f for f in sorted(files, key=str.lower) if not f.startswith(".")]
+                if visible_files:
+                    dir_entries[root_path] = visible_files
+        except OSError:
+            dir_entries = {}
+
+        cover_paths: set[Path] = set()
+        for folder, files in dir_entries.items():
+            doc_stems = {
+                (normalize_title(f.stem) or f.stem.lower())
+                for f in files
+                if f.suffix.lower() in READ_DOC_EXTS
+            }
+            covers_by_stem: dict[str, Path] = {}
+            for f in files:
+                if f.suffix.lower() in THUMB_EXTS:
+                    key = normalize_title(f.stem) or f.stem.lower()
+                    if key in doc_stems and key not in covers_by_stem:
+                        covers_by_stem[key] = f
+                        cover_paths.add(f)
+
+            for f in files:
+                if f in cover_paths:
+                    continue
+                ext = f.suffix.lower()
+                if ext not in READ_ALL_EXTS:
+                    continue
+                try:
+                    stat = f.stat()
+                    size = stat.st_size
+                    mtime = stat.st_mtime
+                except OSError:
+                    size = 0
+                    mtime = 0.0
+
+                rel = f.relative_to(reads_dir).as_posix()
+                rel_parts = f.relative_to(reads_dir).parts
+                shelf = humanize_name(rel_parts[0]) if len(rel_parts) > 1 else "General"
+                shelves_set.add(shelf)
+
+                category, type_label = self._classify_read(ext)
+                url = "/reads/" + urllib.parse.quote(rel, safe="/")
+                key = normalize_title(f.stem) or f.stem.lower()
+                cover_file = covers_by_stem.get(key)
+                if cover_file:
+                    cover_rel = cover_file.relative_to(reads_dir).as_posix()
+                    cover_url = "/reads/" + urllib.parse.quote(cover_rel, safe="/")
+                elif category == "image":
+                    cover_url = url
+                else:
+                    cover_url = ""
+
+                item_id = re.sub(r"[^a-z0-9]+", "-", rel.lower()).strip("-") or urllib.parse.quote(rel)
+                items.append(
+                    {
+                        "id": item_id,
+                        "title": humanize_name(f.stem),
+                        "filename": f.name,
+                        "rel_path": rel,
+                        "shelf": shelf,
+                        "ext": ext.lstrip("."),
+                        "category": category,
+                        "type_label": type_label,
+                        "url": url,
+                        "cover_url": cover_url,
+                        "size": size,
+                        "size_label": format_bytes(size),
+                        "mtime": mtime,
+                    }
+                )
+                total_bytes += size
+                cat_stats[category]["count"] += 1
+                cat_stats[category]["bytes"] += size
+
+        for stat_obj in cat_stats.values():
+            stat_obj["size_label"] = format_bytes(stat_obj["bytes"])
+
+        items.sort(key=lambda it: (-it["mtime"], it["title"].lower()))
+        total_items = len(items)
+
+        q_norm = normalize_title(query)
+        if q_norm:
+            q_words = q_norm.split()
+            items = [
+                it
+                for it in items
+                if all(
+                    w in f"{normalize_title(it['title'])} {it['filename'].lower()} {normalize_title(it['shelf'])} {it['ext']}"
+                    for w in q_words
+                )
+            ]
+
+        shelves = sorted(shelves_set, key=lambda s: (0 if s == "General" else 1, s.lower()))
+        return {
+            "reads_dir": str(reads_dir),
+            "items": items,
+            "shelves": shelves,
+            "storage": {
+                "total_bytes": total_bytes,
+                "total_size_label": format_bytes(total_bytes),
+                "total_items": total_items,
+                "categories": cat_stats,
+            },
+        }
 
     def discover_videos(self, query: str = "") -> dict[str, Any]:
         vids_dir = self.ensure_vids_dirs()
@@ -574,6 +749,26 @@ class DuckSearchApp:
                         }
                     )
                     seen_ids.add(sid)
+                elif sid == "ducktube" and src.get("type") == "ducktube":
+                    new_sources.append(
+                        {
+                            "id": "ducktube",
+                            "type": "ducktube",
+                            "name": "DuckTube Videos",
+                            "enabled": bool(src.get("enabled", True)),
+                        }
+                    )
+                    seen_ids.add(sid)
+                elif sid == "littlereads" and src.get("type") == "littlereads":
+                    new_sources.append(
+                        {
+                            "id": "littlereads",
+                            "type": "littlereads",
+                            "name": "Little Reads",
+                            "enabled": bool(src.get("enabled", True)),
+                        }
+                    )
+                    seen_ids.add(sid)
                 elif src.get("type") == "zim":
                     fname = src.get("filename") or sid
                     if fname in zim_map and fname not in seen_ids:
@@ -598,6 +793,24 @@ class DuckSearchApp:
                         "name": "Local HTML Files",
                         "enabled": True,
                     },
+                )
+            if "ducktube" not in seen_ids:
+                new_sources.append(
+                    {
+                        "id": "ducktube",
+                        "type": "ducktube",
+                        "name": "DuckTube Videos",
+                        "enabled": True,
+                    }
+                )
+            if "littlereads" not in seen_ids:
+                new_sources.append(
+                    {
+                        "id": "littlereads",
+                        "type": "littlereads",
+                        "name": "Little Reads",
+                        "enabled": True,
+                    }
                 )
 
             for z in zims:
@@ -852,8 +1065,10 @@ class DuckSearchApp:
                     "kiwix_dir": self.config["kiwix_dir"],
                     "html_dir": self.config["html_dir"],
                     "vids_dir": self.config.get("vids_dir", DEFAULT_VIDS_DIR),
+                    "reads_dir": self.config.get("reads_dir", DEFAULT_READS_DIR),
                     "theme": self.config.get("theme", "light"),
                     "duplicate_label": self.config.get("duplicate_label", "Show other results with same name"),
+                    "shortcut_exts": self.get_shortcut_exts(),
                     "home_wallpaper": wallpaper_name if wallpaper_url else "",
                     "home_wallpaper_url": wallpaper_url,
                     "home_wallpaper_dim": int(self.config.get("home_wallpaper_dim", 35)),
@@ -884,6 +1099,20 @@ class DuckSearchApp:
                 },
             }
 
+    def get_shortcut_exts(self) -> dict[str, str]:
+        raw = self.config.get("shortcut_exts")
+        result = dict(DEFAULT_SHORTCUT_EXTS)
+        if isinstance(raw, dict):
+            for key, default_val in DEFAULT_SHORTCUT_EXTS.items():
+                val = raw.get(key)
+                if isinstance(val, str):
+                    cleaned = val.strip().lstrip(".").lower()
+                    if SHORTCUT_EXT_RE.match(cleaned):
+                        result[key] = cleaned
+                    else:
+                        result[key] = default_val
+        return result
+
     def update_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
             old_kiwix_dir = self.config.get("kiwix_dir")
@@ -893,7 +1122,7 @@ class DuckSearchApp:
                 if s.get("type") == "zim" and s.get("enabled")
             ]
 
-            for key in ("kiwix_dir", "html_dir", "vids_dir", "theme", "duplicate_label"):
+            for key in ("kiwix_dir", "html_dir", "vids_dir", "reads_dir", "theme", "duplicate_label"):
                 if key in payload and isinstance(payload[key], str):
                     val = payload[key].strip()
                     if key == "theme" and val not in ("light", "dark"):
@@ -904,6 +1133,38 @@ class DuckSearchApp:
 
             if "vids_dir" in payload:
                 self.ensure_vids_dirs()
+            if "reads_dir" in payload:
+                self.ensure_reads_dir()
+
+            if "shortcut_exts" in payload and isinstance(payload["shortcut_exts"], dict):
+                current_exts = self.get_shortcut_exts()
+                updated_exts = dict(current_exts)
+                labels = {
+                    "html": "Local HTML",
+                    "wiki": "Kiwix",
+                    "watch": "DuckTube",
+                    "read": "Little Reads",
+                }
+                for key in DEFAULT_SHORTCUT_EXTS:
+                    if key in payload["shortcut_exts"]:
+                        raw_val = payload["shortcut_exts"][key]
+                        if not isinstance(raw_val, str):
+                            raise ValueError(f"{labels[key]} extension must be text.")
+                        cleaned = raw_val.strip().lstrip(".").lower()
+                        if not SHORTCUT_EXT_RE.match(cleaned):
+                            raise ValueError(
+                                f"{labels[key]} extension must be 1–20 letters or numbers with no spaces."
+                            )
+                        updated_exts[key] = cleaned
+                seen_exts: dict[str, str] = {}
+                for key, val in updated_exts.items():
+                    if val in seen_exts:
+                        other = labels[seen_exts[val]]
+                        raise ValueError(
+                            f"Duplicate extension '.{val}': {labels[key]} and {other} cannot use the same ending."
+                        )
+                    seen_exts[val] = key
+                self.config["shortcut_exts"] = updated_exts
 
             if "home_wallpaper_dim" in payload:
                 try:
@@ -951,6 +1212,24 @@ class DuckSearchApp:
                                 "id": "local_html",
                                 "type": "html",
                                 "name": "Local HTML Files",
+                                "enabled": bool(s.get("enabled", True)),
+                            }
+                        )
+                    elif stype == "ducktube" and sid == "ducktube":
+                        cleaned.append(
+                            {
+                                "id": "ducktube",
+                                "type": "ducktube",
+                                "name": "DuckTube Videos",
+                                "enabled": bool(s.get("enabled", True)),
+                            }
+                        )
+                    elif stype == "littlereads" and sid == "littlereads":
+                        cleaned.append(
+                            {
+                                "id": "littlereads",
+                                "type": "littlereads",
+                                "name": "Little Reads",
                                 "enabled": bool(s.get("enabled", True)),
                             }
                         )
@@ -1075,6 +1354,66 @@ class DuckSearchApp:
             )
         return results
 
+    def _search_ducktube(self, query: str, priority: int) -> list[dict[str, Any]]:
+        q_norm = normalize_title(query)
+        if not q_norm:
+            return []
+        data = self.discover_videos(query)
+        results: list[dict[str, Any]] = []
+        for vid in data.get("videos", []):
+            title_norm = normalize_title(vid["title"])
+            stem_norm = normalize_title(vid["stem"])
+            res_list = ", ".join(vid.get("available_resolutions", []))
+            score = min(
+                self._match_score(q_norm, title_norm, res_list),
+                self._match_score(q_norm, stem_norm, res_list),
+            )
+            results.append(
+                {
+                    "title": vid["title"],
+                    "norm_title": title_norm,
+                    "url": "/ducktube?v=" + urllib.parse.quote(vid["id"]),
+                    "snippet": f"DuckTube video · {res_list} · {vid['total_size_label']}",
+                    "source_id": "ducktube",
+                    "source_type": "ducktube",
+                    "source_name": "DuckTube",
+                    "display_path": f"vids/ ({res_list})",
+                    "priority": priority,
+                    "match_score": score,
+                }
+            )
+        return results
+
+    def _search_littlereads(self, query: str, priority: int) -> list[dict[str, Any]]:
+        q_norm = normalize_title(query)
+        if not q_norm:
+            return []
+        data = self.discover_reads(query)
+        results: list[dict[str, Any]] = []
+        for it in data.get("items", []):
+            title_norm = normalize_title(it["title"])
+            stem_norm = normalize_title(Path(it["filename"]).stem)
+            extra = f"{it['shelf']} {it['ext']} {it['type_label']}"
+            score = min(
+                self._match_score(q_norm, title_norm, extra),
+                self._match_score(q_norm, stem_norm, extra),
+            )
+            results.append(
+                {
+                    "title": it["title"],
+                    "norm_title": title_norm,
+                    "url": "/littlereads?r=" + urllib.parse.quote(it["id"]),
+                    "snippet": f"Little Reads {it['type_label']} · {it['shelf']} · {it['size_label']}",
+                    "source_id": "littlereads",
+                    "source_type": "littlereads",
+                    "source_name": "Little Reads",
+                    "display_path": f"reads/{it['rel_path']}",
+                    "priority": priority,
+                    "match_score": score,
+                }
+            )
+        return results
+
     def _search_single_zim(
         self,
         src: dict[str, Any],
@@ -1147,8 +1486,14 @@ class DuckSearchApp:
         stripped = stripped.split("/", 1)[0].strip()
         low = stripped.lower()
 
-        if low.endswith(".com"):
-            name = stripped[:-4].strip()
+        exts = self.get_shortcut_exts()
+        html_suffix = "." + exts["html"]
+        wiki_suffix = "." + exts["wiki"]
+        watch_suffix = "." + exts["watch"]
+        read_suffix = "." + exts["read"]
+
+        if low.endswith(html_suffix):
+            name = stripped[: -len(html_suffix)].strip()
             norm = normalize_title(name)
             if norm in ("ducktube", "duck tube"):
                 return {
@@ -1157,6 +1502,14 @@ class DuckSearchApp:
                     "name": "DuckTube",
                     "folder": "ducktube",
                     "url": "/ducktube",
+                }
+            if norm in ("littlereads", "little reads", "little read"):
+                return {
+                    "type": "html_redirect",
+                    "raw": cleaned,
+                    "name": "Little Reads",
+                    "folder": "littlereads",
+                    "url": "/littlereads",
                 }
             for app in self.discover_html_apps():
                 if (
@@ -1178,8 +1531,57 @@ class DuckSearchApp:
                 "term": re.sub(r"[_\-]+", " ", name).strip() or name,
             }
 
-        if low.endswith(".wiki"):
-            term_raw = stripped[:-5].strip()
+        if low.endswith(watch_suffix):
+            name = stripped[: -len(watch_suffix)].strip()
+            # Spaces are intentionally disallowed in watch shortcuts; use - or _
+            if not name or re.search(r"\s", name):
+                return {"type": "search", "raw": cleaned}
+            norm = normalize_title(name)
+            for vid in self.discover_videos().get("videos", []):
+                if (
+                    vid["stem"].lower() == name.lower()
+                    or normalize_title(vid["title"]) == norm
+                    or normalize_title(vid["stem"]) == norm
+                ):
+                    return {
+                        "type": "watch_redirect",
+                        "raw": cleaned,
+                        "name": vid["title"],
+                        "url": "/ducktube?v=" + urllib.parse.quote(vid["id"]),
+                    }
+            return {
+                "type": "watch_not_found",
+                "raw": cleaned,
+                "term": re.sub(r"[_\-]+", " ", name).strip() or name,
+            }
+
+        if low.endswith(read_suffix):
+            name = stripped[: -len(read_suffix)].strip()
+            # Spaces are intentionally disallowed in read shortcuts; use - or _
+            if not name or re.search(r"\s", name):
+                return {"type": "search", "raw": cleaned}
+            norm = normalize_title(name)
+            for it in self.discover_reads().get("items", []):
+                stem = Path(it["filename"]).stem
+                if (
+                    stem.lower() == name.lower()
+                    or normalize_title(it["title"]) == norm
+                    or normalize_title(stem) == norm
+                ):
+                    return {
+                        "type": "read_redirect",
+                        "raw": cleaned,
+                        "name": it["title"],
+                        "url": "/littlereads?r=" + urllib.parse.quote(it["id"]),
+                    }
+            return {
+                "type": "read_not_found",
+                "raw": cleaned,
+                "term": re.sub(r"[_\-]+", " ", name).strip() or name,
+            }
+
+        if low.endswith(wiki_suffix):
+            term_raw = stripped[: -len(wiki_suffix)].strip()
             term = re.sub(r"[_\-]+", " ", term_raw).strip()
             norm = normalize_title(term)
             self._maybe_refresh_kiwix_catalog()
@@ -1234,9 +1636,14 @@ class DuckSearchApp:
         with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
             futures = []
             for priority, src in enumerate(sources):
-                if src.get("type") == "html":
+                stype = src.get("type")
+                if stype == "html":
                     futures.append(pool.submit(self._search_local_html, query, priority))
-                elif src.get("type") == "zim":
+                elif stype == "ducktube":
+                    futures.append(pool.submit(self._search_ducktube, query, priority))
+                elif stype == "littlereads":
+                    futures.append(pool.submit(self._search_littlereads, query, priority))
+                elif stype == "zim":
                     futures.append(pool.submit(self._search_single_zim, src, query, priority, kiwix_errors))
             for fut in concurrent.futures.as_completed(futures):
                 try:
@@ -1597,6 +2004,19 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         if path == "/ducktube" or path == "/ducktube/":
             self._serve_file(STATIC_DIR, "ducktube.html")
             return
+        if path == "/littlereads" or path == "/littlereads/":
+            self._serve_file(STATIC_DIR, "littlereads.html")
+            return
+        if path.startswith("/reads/"):
+            rel = urllib.parse.unquote(path[len("/reads/") :])
+            reads_dir = APP.ensure_reads_dir()
+            self._serve_media_range(reads_dir, rel)
+            return
+        if path == "/api/littlereads":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = qs.get("q", [""])[0]
+            self._send_json(APP.discover_reads(q))
+            return
         if path.startswith("/media/"):
             rel = urllib.parse.unquote(path[len("/media/") :])
             parts = rel.split("/", 1)
@@ -1705,7 +2125,11 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 self._send_json({"error": "JSON body must be an object"}, status=400)
                 return
-            state = APP.update_config(payload)
+            try:
+                state = APP.update_config(payload)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=400)
+                return
             self._send_json(state)
             return
 

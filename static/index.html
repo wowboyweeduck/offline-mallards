@@ -34,6 +34,9 @@
       <a href="/ducktube" id="ducktubeNavBtn" class="ghost-btn" title="Open DuckTube offline videos" style="text-decoration:none;">
         ▶ DuckTube
       </a>
+      <a href="/littlereads" id="littlereadsNavBtn" class="ghost-btn" title="Open Little Reads offline reader" style="text-decoration:none;">
+        📖 Little Reads
+      </a>
       <button id="browseBtn" class="ghost-btn" title="Browse HTML apps and Kiwix files">
         Browse
       </button>
@@ -77,6 +80,7 @@
           <button id="homeSubmitBtn" class="primary-btn">Offline Mallards</button>
           <button id="homeBrowseBtn" class="secondary-btn">Browse HTML &amp; Kiwix</button>
           <a href="/ducktube" class="secondary-btn" style="text-decoration:none;">▶ DuckTube</a>
+          <a href="/littlereads" class="secondary-btn" style="text-decoration:none;">📖 Little Reads</a>
         </div>
         <p id="statusLine" class="status-line"></p>
       </div>
@@ -256,8 +260,42 @@
         </div>
 
         <div class="setting-row">
+          <label for="readsDirInput">Little Reads Folder Path</label>
+          <input id="readsDirInput" type="text" class="text-input" placeholder="./reads" />
+          <p class="setting-help">Drop PDFs, markdown, text notes, HTML docs, or images inside. Subfolders automatically become shelves.</p>
+        </div>
+
+        <div class="setting-row">
           <label for="duplicateLabelInput">Same-Name Results Button Text</label>
           <input id="duplicateLabelInput" type="text" class="text-input" placeholder="Show other results with same name" />
+        </div>
+
+        <div class="setting-row">
+          <div class="ext-header-row">
+            <div>
+              <label>Custom Shortcut Extensions</label>
+              <p class="setting-help">Choose the <code>.word</code> ending for each source (letters/numbers only, no spaces or duplicates).</p>
+            </div>
+            <button type="button" id="resetExtsBtn" class="secondary-btn ext-reset-btn">Reset</button>
+          </div>
+          <div class="ext-grid">
+            <label class="ext-field">
+              <span class="ext-label">📄 Local HTML</span>
+              <span class="ext-input-wrap"><span class="ext-dot">.</span><input id="extHtmlInput" type="text" maxlength="20" placeholder="com" autocomplete="off" /></span>
+            </label>
+            <label class="ext-field">
+              <span class="ext-label">📚 Kiwix</span>
+              <span class="ext-input-wrap"><span class="ext-dot">.</span><input id="extWikiInput" type="text" maxlength="20" placeholder="wiki" autocomplete="off" /></span>
+            </label>
+            <label class="ext-field">
+              <span class="ext-label">▶ DuckTube</span>
+              <span class="ext-input-wrap"><span class="ext-dot">.</span><input id="extWatchInput" type="text" maxlength="20" placeholder="watch" autocomplete="off" /></span>
+            </label>
+            <label class="ext-field">
+              <span class="ext-label">📖 Little Reads</span>
+              <span class="ext-input-wrap"><span class="ext-dot">.</span><input id="extReadInput" type="text" maxlength="20" placeholder="read" autocomplete="off" /></span>
+            </label>
+          </div>
         </div>
 
         <div class="setting-divider"></div>
