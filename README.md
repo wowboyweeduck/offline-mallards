@@ -62,5 +62,5 @@ Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) so the script also com
 
 This project is licensed under the [GNU General Public License v3.0](LICENSE).
 
-## example of default homescreen
+## An example of offline mallards default homescreen
 <img width="1679" height="915" alt="Screenshot 2026-12-29 001111" src="https://github.com/user-attachments/assets/a6e1297d-4c3a-4354-b698-c52e8afb036d" />
