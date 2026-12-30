@@ -55,6 +55,8 @@
   let aiAbortController = null;
   let ollamaModelsCache = [];
   const statusLine = $("statusLine");
+  const resultsLoaderHost = $("resultsLoaderHost");
+  const resultsContent = $("resultsContent");
   const resultsMeta = $("resultsMeta");
   const resultsList = $("resultsList");
   const browseHtmlGrid = $("browseHtmlGrid");
@@ -312,6 +314,9 @@
 
   function showView(name) {
     currentView = name;
+    if (name !== "results") {
+      cancelResultsLoader();
+    }
     homeView.classList.toggle("hidden", name !== "home");
     resultsView.classList.toggle("hidden", name !== "results");
     aiView.classList.toggle("hidden", name !== "ai");
@@ -1238,6 +1243,227 @@
     return runNonAiSearch(q, pushUrl);
   }
 
+  // --- Results Circular Duck Loader ---
+  const LOADER_RING_RADIUS = 56;
+  const LOADER_RING_CIRCUMFERENCE = 2 * Math.PI * LOADER_RING_RADIUS;
+  let activeLoader = null;
+
+  function computeWaitingProgress(elapsedMs) {
+    if (elapsedMs <= 0) return 0;
+    // 0% -> 90%: 10% every 1 second (9000 ms total)
+    if (elapsedMs <= 9000) {
+      return (elapsedMs / 9000) * 90;
+    }
+    // 90% -> 99%: each +1% takes 2s, 3s, 4s, ..., 10s
+    let remaining = elapsedMs - 9000;
+    for (let pct = 90; pct < 99; pct++) {
+      const stepMs = (pct - 88) * 1000;
+      if (remaining < stepMs) {
+        return pct + remaining / stepMs;
+      }
+      remaining -= stepMs;
+    }
+    return 99;
+  }
+
+  function cancelResultsLoader() {
+    if (activeLoader && activeLoader.rafId) {
+      cancelAnimationFrame(activeLoader.rafId);
+    }
+    activeLoader = null;
+    if (resultsLoaderHost) {
+      resultsLoaderHost.innerHTML = "";
+      resultsLoaderHost.classList.add("hidden");
+      resultsLoaderHost.classList.remove("overlaying");
+    }
+    if (resultsContent) {
+      resultsContent.style.opacity = "";
+      resultsContent.classList.remove("hidden");
+    }
+  }
+
+  function startResultsLoader(reqId) {
+    cancelResultsLoader();
+    if (!resultsLoaderHost || !resultsContent) return null;
+
+    resultsContent.classList.add("hidden");
+    resultsContent.style.opacity = "0";
+    resultsMeta.textContent = "";
+    resultsList.innerHTML = "";
+
+    const loaderEl = document.createElement("div");
+    loaderEl.className = "results-loader";
+    loaderEl.setAttribute("role", "status");
+    loaderEl.setAttribute("aria-label", "Loading search results");
+
+    const percentEl = document.createElement("div");
+    percentEl.className = "results-loader-percent";
+    percentEl.textContent = "0%";
+
+    const ringWrap = document.createElement("div");
+    ringWrap.className = "results-loader-ring-wrap";
+
+    const svgNS = "http://www.w3.org/2000/svg";
+    const ringSvg = document.createElementNS(svgNS, "svg");
+    ringSvg.setAttribute("class", "results-loader-ring");
+    ringSvg.setAttribute("viewBox", "0 0 132 132");
+    ringSvg.setAttribute("aria-hidden", "true");
+
+    const arc = document.createElementNS(svgNS, "circle");
+    arc.setAttribute("class", "results-loader-ring-arc");
+    arc.setAttribute("cx", "66");
+    arc.setAttribute("cy", "66");
+    arc.setAttribute("r", String(LOADER_RING_RADIUS));
+    arc.style.strokeDasharray = String(LOADER_RING_CIRCUMFERENCE);
+    arc.style.strokeDashoffset = String(LOADER_RING_CIRCUMFERENCE);
+    ringSvg.appendChild(arc);
+
+    const duckEl = document.createElement("div");
+    duckEl.className = "results-loader-duck";
+    duckEl.textContent = "🦆";
+
+    ringWrap.appendChild(ringSvg);
+    ringWrap.appendChild(duckEl);
+    loaderEl.appendChild(percentEl);
+    loaderEl.appendChild(ringWrap);
+
+    resultsLoaderHost.innerHTML = "";
+    resultsLoaderHost.appendChild(loaderEl);
+    resultsLoaderHost.classList.remove("hidden");
+    resultsLoaderHost.classList.remove("overlaying");
+
+    const startTime = performance.now();
+    const state = {
+      reqId,
+      phase: "waiting", // waiting -> finishing -> outro1 -> outro2 -> done
+      startTime,
+      lastFrameTime: startTime,
+      progress: 0,
+      duckAngle: 0,
+      finishStartTime: 0,
+      finishStartProgress: 0,
+      outroStartTime: 0,
+      outroStartAngle: 0,
+      outroTargetAngle: 0,
+      ringRemoved: false,
+      resultsRevealed: false,
+      onRevealResults: null,
+      rafId: 0,
+    };
+    activeLoader = state;
+
+    const applyProgressVisual = (pct) => {
+      const clamped = Math.max(0, Math.min(100, pct));
+      const offset = LOADER_RING_CIRCUMFERENCE * (1 - clamped / 100);
+      arc.style.strokeDashoffset = String(offset);
+      percentEl.textContent = `${Math.floor(clamped)}%`;
+    };
+
+    const tick = (now) => {
+      if (activeLoader !== state || state.reqId !== navRequestId) {
+        return;
+      }
+
+      const dtSec = Math.min(0.1, Math.max(0, (now - state.lastFrameTime) / 1000));
+      state.lastFrameTime = now;
+
+      if (state.phase === "waiting") {
+        state.progress = computeWaitingProgress(now - state.startTime);
+        applyProgressVisual(state.progress);
+        state.duckAngle = (state.duckAngle + dtSec * 360) % 360;
+        duckEl.style.transform = `rotate(${state.duckAngle}deg) scale(1)`;
+      } else if (state.phase === "finishing") {
+        // Smoothly go from n% -> 100% over 1.00s
+        const t = Math.min(1, (now - state.finishStartTime) / 1000);
+        const eased = 1 - Math.pow(1 - t, 3);
+        state.progress = state.finishStartProgress + (100 - state.finishStartProgress) * eased;
+        applyProgressVisual(state.progress);
+        state.duckAngle = (state.duckAngle + dtSec * 360) % 360;
+        duckEl.style.transform = `rotate(${state.duckAngle}deg) scale(1)`;
+
+        if (t >= 1) {
+          applyProgressVisual(100);
+          state.phase = "outro1";
+          state.outroStartTime = now;
+          const normAngle = ((state.duckAngle % 360) + 360) % 360;
+          state.outroStartAngle = normAngle;
+          state.outroTargetAngle = normAngle >= 180 ? 360 : 0;
+        }
+      } else if (state.phase === "outro1") {
+        // 0.00s -> 0.25s: ring + percent fade to 0, duck rotates back to upright (0deg)
+        const t = Math.min(1, (now - state.outroStartTime) / 250);
+        const opacity = 1 - t;
+        ringSvg.style.opacity = String(opacity);
+        percentEl.style.opacity = String(opacity);
+
+        const eased = 1 - Math.pow(1 - t, 2);
+        const angle = state.outroStartAngle + (state.outroTargetAngle - state.outroStartAngle) * eased;
+        duckEl.style.transform = `rotate(${angle}deg) scale(1)`;
+
+        if (t >= 1) {
+          if (!state.ringRemoved) {
+            state.ringRemoved = true;
+            ringSvg.remove();
+            percentEl.remove();
+          }
+          duckEl.style.transform = "rotate(0deg) scale(1)";
+
+          // Prepare results to fade in over the remaining 1.00s
+          if (!state.resultsRevealed) {
+            state.resultsRevealed = true;
+            if (typeof state.onRevealResults === "function") {
+              state.onRevealResults();
+            }
+            resultsContent.style.opacity = "0";
+            resultsContent.classList.remove("hidden");
+            resultsLoaderHost.classList.add("overlaying");
+          }
+
+          state.phase = "outro2";
+        }
+      } else if (state.phase === "outro2") {
+        // 0.25s -> 1.25s (1.00s): duck expands & fades to 0, results fade 0 -> 1
+        const t = Math.min(1, (now - state.outroStartTime - 250) / 1000);
+        const duckOpacity = 1 - t;
+        const duckScale = 1 + t * 1.6;
+        duckEl.style.opacity = String(duckOpacity);
+        duckEl.style.transform = `rotate(0deg) scale(${duckScale})`;
+        resultsContent.style.opacity = String(t);
+
+        if (t >= 1) {
+          duckEl.remove();
+          resultsLoaderHost.innerHTML = "";
+          resultsLoaderHost.classList.add("hidden");
+          resultsLoaderHost.classList.remove("overlaying");
+          resultsContent.style.opacity = "1";
+          state.phase = "done";
+          activeLoader = null;
+          return;
+        }
+      }
+
+      state.rafId = requestAnimationFrame(tick);
+    };
+
+    state.rafId = requestAnimationFrame(tick);
+    return state;
+  }
+
+  function finishResultsLoader(loaderState, onRevealResults) {
+    if (!loaderState || activeLoader !== loaderState) {
+      if (typeof onRevealResults === "function") onRevealResults();
+      if (resultsContent) {
+        resultsContent.style.opacity = "1";
+        resultsContent.classList.remove("hidden");
+      }
+      return;
+    }
+    loaderState.onRevealResults = onRevealResults;
+    loaderState.phase = "finishing";
+    loaderState.finishStartTime = performance.now();
+    loaderState.finishStartProgress = loaderState.progress;
+  }
+
   async function runRegularSearch(query, pushUrl = true) {
     const reqId = ++navRequestId;
     const q = (query || "").trim();
@@ -1253,8 +1479,7 @@
     if (pushUrl) history.pushState({}, "", `/?q=${encodeURIComponent(q)}`);
 
     showView("results");
-    resultsMeta.textContent = "Searching...";
-    resultsList.innerHTML = "";
+    const loader = startResultsLoader(reqId);
 
     let data;
     try {
@@ -1263,90 +1488,94 @@
       data = await res.json();
     } catch (err) {
       if (reqId !== navRequestId) return;
-      resultsMeta.textContent = "Search failed";
-      resultsList.innerHTML = `
-        <div class="empty-state">
-          <p>Could not complete search (${escapeHtml(err.message || err)}).</p>
-          <p style="margin-top:8px;font-size:0.86rem;">Make sure Offline Mallards is running and try again.</p>
-        </div>`;
+      finishResultsLoader(loader, () => {
+        resultsMeta.textContent = "Search failed";
+        resultsList.innerHTML = `
+          <div class="empty-state">
+            <p>Could not complete search (${escapeHtml(err.message || err)}).</p>
+            <p style="margin-top:8px;font-size:0.86rem;">Make sure Offline Mallards is running and try again.</p>
+          </div>`;
+      });
       return;
     }
     if (reqId !== navRequestId) return;
 
-    const dupLabel = data.duplicate_label || "Show other results with same name";
-    resultsMeta.textContent = `${data.total_grouped} result${data.total_grouped === 1 ? "" : "s"} (${data.elapsed_ms} ms)` +
-      (data.total_raw > data.total_grouped ? ` · ${data.total_raw - data.total_grouped} same-name duplicate${data.total_raw - data.total_grouped === 1 ? "" : "s"} grouped` : "");
+    finishResultsLoader(loader, () => {
+      const dupLabel = data.duplicate_label || "Show other results with same name";
+      resultsMeta.textContent = `${data.total_grouped} result${data.total_grouped === 1 ? "" : "s"} (${data.elapsed_ms} ms)` +
+        (data.total_raw > data.total_grouped ? ` · ${data.total_raw - data.total_grouped} same-name duplicate${data.total_raw - data.total_grouped === 1 ? "" : "s"} grouped` : "");
 
-    resultsList.innerHTML = "";
-    if (data.kiwix_error) {
-      const warn = document.createElement("div");
-      warn.className = "empty-state";
-      warn.style.marginBottom = "12px";
-      warn.innerHTML = `<p><strong>Kiwix search warning:</strong> ${escapeHtml(data.kiwix_error)}</p>`;
-      resultsList.appendChild(warn);
-    }
-
-    if (!data.results.length) {
-      const empty = document.createElement("div");
-      empty.className = "empty-state";
-      empty.innerHTML = `
-        <p>No results found for <strong>${escapeHtml(q)}</strong>.</p>
-        <p style="margin-top:8px;font-size:0.86rem;">Check Settings (⚙️) to make sure your Kiwix files and HTML folder are enabled.</p>`;
-      resultsList.appendChild(empty);
-      return;
-    }
-    data.results.forEach((item, idx) => {
-      const card = document.createElement("article");
-      card.className = "result-card";
-
-      const badgeClass = item.source_type === "html" ? "source-badge html" : "source-badge";
-      card.innerHTML = `
-        <div class="result-source-row">
-          <span class="${badgeClass}">${escapeHtml(item.source_name)}</span>
-          <span>${escapeHtml(item.display_path)}</span>
-        </div>
-        <a class="result-title" href="${escapeHtml(item.url)}">${escapeHtml(item.title)}</a>
-        ${item.snippet ? `<p class="result-snippet">${escapeHtml(item.snippet)}</p>` : ""}
-      `;
-
-      const others = item.other_versions || [];
-      if (others.length > 0) {
-        const toggleBtn = document.createElement("button");
-        toggleBtn.type = "button";
-        toggleBtn.className = "dupes-toggle";
-        toggleBtn.dataset.expanded = "false";
-        toggleBtn.textContent = `▸ ${dupLabel} (${others.length})`;
-
-        const dupBox = document.createElement("div");
-        dupBox.className = "dupes-container hidden";
-        dupBox.id = `dupes-${idx}`;
-        dupBox.innerHTML = others.map((alt) => {
-          const altBadge = alt.source_type === "html" ? "source-badge html" : "source-badge";
-          return `
-            <div class="dupe-item">
-              <div class="result-source-row">
-                <span class="${altBadge}">${escapeHtml(alt.source_name)}</span>
-                <span>${escapeHtml(alt.display_path)}</span>
-              </div>
-              <a class="result-title" href="${escapeHtml(alt.url)}">${escapeHtml(alt.title)}</a>
-              ${alt.snippet ? `<p class="result-snippet">${escapeHtml(alt.snippet)}</p>` : ""}
-            </div>`;
-        }).join("");
-
-        toggleBtn.addEventListener("click", () => {
-          const expanded = toggleBtn.dataset.expanded === "true";
-          toggleBtn.dataset.expanded = String(!expanded);
-          dupBox.classList.toggle("hidden", expanded);
-          toggleBtn.textContent = expanded
-            ? `▸ ${dupLabel} (${others.length})`
-            : `▾ Hide other results (${others.length})`;
-        });
-
-        card.appendChild(toggleBtn);
-        card.appendChild(dupBox);
+      resultsList.innerHTML = "";
+      if (data.kiwix_error) {
+        const warn = document.createElement("div");
+        warn.className = "empty-state";
+        warn.style.marginBottom = "12px";
+        warn.innerHTML = `<p><strong>Kiwix search warning:</strong> ${escapeHtml(data.kiwix_error)}</p>`;
+        resultsList.appendChild(warn);
       }
 
-      resultsList.appendChild(card);
+      if (!data.results.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.innerHTML = `
+          <p>No results found for <strong>${escapeHtml(q)}</strong>.</p>
+          <p style="margin-top:8px;font-size:0.86rem;">Check Settings (⚙️) to make sure your Kiwix files and HTML folder are enabled.</p>`;
+        resultsList.appendChild(empty);
+        return;
+      }
+      data.results.forEach((item, idx) => {
+        const card = document.createElement("article");
+        card.className = "result-card";
+
+        const badgeClass = item.source_type === "html" ? "source-badge html" : "source-badge";
+        card.innerHTML = `
+          <div class="result-source-row">
+            <span class="${badgeClass}">${escapeHtml(item.source_name)}</span>
+            <span>${escapeHtml(item.display_path)}</span>
+          </div>
+          <a class="result-title" href="${escapeHtml(item.url)}">${escapeHtml(item.title)}</a>
+          ${item.snippet ? `<p class="result-snippet">${escapeHtml(item.snippet)}</p>` : ""}
+        `;
+
+        const others = item.other_versions || [];
+        if (others.length > 0) {
+          const toggleBtn = document.createElement("button");
+          toggleBtn.type = "button";
+          toggleBtn.className = "dupes-toggle";
+          toggleBtn.dataset.expanded = "false";
+          toggleBtn.textContent = `▸ ${dupLabel} (${others.length})`;
+
+          const dupBox = document.createElement("div");
+          dupBox.className = "dupes-container hidden";
+          dupBox.id = `dupes-${idx}`;
+          dupBox.innerHTML = others.map((alt) => {
+            const altBadge = alt.source_type === "html" ? "source-badge html" : "source-badge";
+            return `
+              <div class="dupe-item">
+                <div class="result-source-row">
+                  <span class="${altBadge}">${escapeHtml(alt.source_name)}</span>
+                  <span>${escapeHtml(alt.display_path)}</span>
+                </div>
+                <a class="result-title" href="${escapeHtml(alt.url)}">${escapeHtml(alt.title)}</a>
+                ${alt.snippet ? `<p class="result-snippet">${escapeHtml(alt.snippet)}</p>` : ""}
+              </div>`;
+          }).join("");
+
+          toggleBtn.addEventListener("click", () => {
+            const expanded = toggleBtn.dataset.expanded === "true";
+            toggleBtn.dataset.expanded = String(!expanded);
+            dupBox.classList.toggle("hidden", expanded);
+            toggleBtn.textContent = expanded
+              ? `▸ ${dupLabel} (${others.length})`
+              : `▾ Hide other results (${others.length})`;
+          });
+
+          card.appendChild(toggleBtn);
+          card.appendChild(dupBox);
+        }
+
+        resultsList.appendChild(card);
+      });
     });
   }
 

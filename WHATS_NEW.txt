@@ -1,13 +1,43 @@
-Offline Mallards — What's New in v2.2.0
+Offline Mallards — What's New in v2.2.1
 =======================================
+
+This update adds a new animated spinning duck loading screen for search
+results with a circular progress ring and smooth fade-in transition.
+
+
+What's New in v2.2.1
+--------------------
+
+1. Spinning Duck Circular Loading Screen
+- Added a loading animation while search results are loading featuring a
+  spinning duck (🦆) centered inside a circular progress ring that draws
+  clockwise from the top (12 o'clock) with the percentage shown above it.
+- Progressive percentage pacing while waiting:
+    * 0% -> 90%: advances by 10% every 1 second.
+    * 90% -> 99%: slows down by +1 second per percent (2s, 3s, ... up to
+      10s for 98% -> 99%), then holds at 99% until results arrive.
+- Smooth 1.25-second finish & reveal transition once results load:
+    * First animates smoothly from the current percentage to 100% over 1s.
+    * 0.00s -> 0.25s: the ring and percentage fade out and are removed
+      while the duck rotates smoothly back upright (0deg).
+    * 0.25s -> 1.25s: the duck expands and fades out and is removed while
+      the search results fade in from 0% to 100% opacity.
+- Cancels cleanly when starting a new search or switching views, and runs
+  the same finish transition for empty (0 results) or error responses so
+  the loader never gets stuck.
+
+
+Previous Release Notes
+======================
+
+
+Offline Mallards — What's New in v2.2.0
+---------------------------------------
 
 This release adds DuckAudios (a full offline audio player with sample tracks)
 plus a round of release-grade bug fixes, security hardening, and polish across
 the entire app.
 
-
-What's New in v2.2.0
---------------------
 
 1. DuckAudios: Offline Audio Player & Sample Tracks
 - Added DuckAudios at /duckaudios (also reachable via duckaudios.com or
@@ -53,10 +83,6 @@ What's New in v2.2.0
   fixed DuckTube/Little Reads search clear and filtered empty states.
 - Updated installer version to 2.2.0 in packaging/installer.iss and bundled
   starter audio/ tracks in packaging/OfflineMallards.spec.
-
-
-Previous Release Notes
-======================
 
 
 1. Windows .exe Installer Setup (No Python or kiwix-serve Needed!)
