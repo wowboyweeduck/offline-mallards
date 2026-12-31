@@ -1346,9 +1346,55 @@ class SpellCorrector:
             return corrected[:1].upper() + corrected[1:]
         return corrected
 
+    _NUMBER_ROW_SLIPS: dict[str, str] = {
+        "1": "q", "2": "qw", "3": "we", "4": "er", "5": "rt",
+        "6": "ty", "7": "yu", "8": "ui", "9": "io", "0": "op",
+    }
+
     def _suggest_word(self, word: str) -> str:
+        # Handle accidental single number-row slip inside a word (e.g. "plau9ing" -> "playing")
         if not self._PURE_ALPHA_RE.match(word):
+            if (
+                word.isalnum()
+                and not word.isupper()
+                and sum(ch.isdigit() for ch in word) == 1
+                and sum(ch.isalpha() for ch in word) >= 4
+                and not word[0].isdigit()
+            ):
+                digit_idx = next(i for i, ch in enumerate(word) if ch.isdigit())
+                # Skip trailing version numbers like "python3" or "html5"
+                if digit_idx < len(word) - 1:
+                    d_ch = word[digit_idx]
+                    slips = self._NUMBER_ROW_SLIPS.get(d_ch, "")
+                    low_word = word.lower()
+                    alpha_cands: list[str] = []
+                    for rep in slips:
+                        alt = low_word[:digit_idx] + rep + low_word[digit_idx + 1 :]
+                        if self._is_known_word(alt):
+                            alpha_cands.append(alt)
+                    if alpha_cands:
+                        return self._match_case(word, alpha_cands[0])
+                    # Also try deleting the stray digit (e.g. "pla9ying" -> "playing")
+                    deleted = low_word[:digit_idx] + low_word[digit_idx + 1 :]
+                    if self._is_known_word(deleted):
+                        return self._match_case(word, deleted)
+                    # Fall through: try deleting the stray digit (e.g. "plau9ing" -> "plauing")
+                    # and replacing with likely number-row keys, then run weighted edits1.
+                    best_fallbacks: list[tuple[float, str]] = []
+                    seed_alts = [deleted] + [
+                        low_word[:digit_idx] + rep + low_word[digit_idx + 1 :] for rep in slips
+                    ]
+                    for alt in seed_alts:
+                        e1w = self._edits1_weighted(alt)
+                        for c, w in e1w.items():
+                            if self._is_known_word(c):
+                                base_score = self._words.get(c, 500)
+                                best_fallbacks.append((base_score * w, c))
+                    if best_fallbacks:
+                        best = max(best_fallbacks, key=lambda x: x[0])[1]
+                        return self._match_case(word, best)
             return word
+
         low = word.lower()
         # User explicitly chose "Don't correct again" for this word
         if low in self._ignored_words:
@@ -1362,20 +1408,20 @@ class SpellCorrector:
             return word
 
         e1_weighted = self._edits1_weighted(low)
-        cand1 = [(c, w) for c, w in e1_weighted.items() if c in self._words]
+        cand1 = [(c, w) for c, w in e1_weighted.items() if self._is_known_word(c)]
         if cand1:
-            best = max(cand1, key=lambda item: self._words.get(item[0], 0) * item[1])[0]
+            best = max(cand1, key=lambda item: self._words.get(item[0], 500) * item[1])[0]
             return self._match_case(word, best)
 
         if 5 <= len(low) <= 16:
             cand2: set[str] = set()
             for e in e1_weighted:
                 for w in self._edits1(e):
-                    if w in self._words:
+                    if self._is_known_word(w):
                         cand2.add(w)
             if cand2:
-                best = max(cand2, key=lambda c: self._words.get(c, 0))
-                if self._words.get(best, 0) >= 80:
+                best = max(cand2, key=lambda c: self._words.get(c, 500))
+                if self._words.get(best, 500) >= 80:
                     return self._match_case(word, best)
 
         return word
