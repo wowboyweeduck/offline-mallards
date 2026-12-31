@@ -55,6 +55,7 @@
   let aiAbortController = null;
   let ollamaModelsCache = [];
   const statusLine = $("statusLine");
+  const resultsAutocorrectHost = $("resultsAutocorrectHost");
   const resultsLoaderHost = $("resultsLoaderHost");
   const resultsContent = $("resultsContent");
   const resultsMeta = $("resultsMeta");
@@ -1213,7 +1214,7 @@
     }
   }
 
-  async function runNonAiSearch(query, pushUrl = true) {
+  async function runNonAiSearch(query, pushUrl = true, options = {}) {
     const q = (query || "").trim();
     if (!q) {
       if (pushUrl) history.pushState({}, "", "/");
@@ -1224,7 +1225,7 @@
     if (isUrlShortcut(q)) {
       return runShortcut(q, pushUrl);
     }
-    return runRegularSearch(q, pushUrl);
+    return runRegularSearch(q, pushUrl, options);
   }
 
   async function runSearch(query, pushUrl = true) {
@@ -1266,11 +1267,70 @@
     return 99;
   }
 
+  let lastAutocorrectChanges = [];
+
+  function clearAutocorrectBanner() {
+    lastAutocorrectChanges = [];
+    if (!resultsAutocorrectHost) return;
+    resultsAutocorrectHost.innerHTML = "";
+    resultsAutocorrectHost.classList.add("hidden");
+  }
+
+  function bindAutocorrectBannerEvents(original) {
+    if (!resultsAutocorrectHost) return;
+    const btn = resultsAutocorrectHost.querySelector(".autocorrect-original-btn");
+    const chk = resultsAutocorrectHost.querySelector(".autocorrect-remember-checkbox");
+    if (!btn) return;
+    btn.addEventListener("click", async () => {
+      if (chk && chk.checked) {
+        const wordsToIgnore = lastAutocorrectChanges
+          .map((c) => c && c.from)
+          .filter((w) => typeof w === "string" && w.trim().length > 0);
+        if (wordsToIgnore.length) {
+          try {
+            const res = await fetch("/api/autocorrect/ignore", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ words: wordsToIgnore }),
+            });
+            if (res.ok) {
+              showToast(`Saved — won't autocorrect ${wordsToIgnore.map((w) => `"${w}"`).join(", ")} again`);
+            }
+          } catch {
+            // Non-fatal; still proceed with the exact search.
+          }
+        }
+      }
+      runRegularSearch(original, true, { skipAutocorrect: true });
+    });
+  }
+
+  function renderAutocorrectBanner(original, corrected, changes = []) {
+    lastAutocorrectChanges = Array.isArray(changes) ? changes : [];
+    if (!resultsAutocorrectHost) return;
+    resultsAutocorrectHost.innerHTML = `
+      <div class="autocorrect-banner" role="status" aria-live="polite">
+        <div class="autocorrect-main">
+          Showing results for <span class="autocorrect-corrected">${escapeHtml(corrected)}</span>
+        </div>
+        <div class="autocorrect-sub">
+          <span>Search instead for <button type="button" class="autocorrect-original-btn">${escapeHtml(original)}</button></span>
+          <label class="autocorrect-remember-label" title="Check this before clicking Search instead to save this word so it won't be autocorrected again">
+            <input type="checkbox" class="autocorrect-remember-checkbox" />
+            <span>Don't correct again</span>
+          </label>
+        </div>
+      </div>`;
+    bindAutocorrectBannerEvents(original);
+    resultsAutocorrectHost.classList.remove("hidden");
+  }
+
   function cancelResultsLoader() {
     if (activeLoader && activeLoader.rafId) {
       cancelAnimationFrame(activeLoader.rafId);
     }
     activeLoader = null;
+    clearAutocorrectBanner();
     if (resultsLoaderHost) {
       resultsLoaderHost.innerHTML = "";
       resultsLoaderHost.classList.add("hidden");
@@ -1282,8 +1342,16 @@
     }
   }
 
-  function startResultsLoader(reqId) {
+  function startResultsLoader(reqId, preserveBanner = false) {
+    const savedBannerHtml = preserveBanner && resultsAutocorrectHost ? resultsAutocorrectHost.innerHTML : "";
+    const savedChanges = preserveBanner ? lastAutocorrectChanges : [];
+    const bannerWasVisible = preserveBanner && resultsAutocorrectHost && !resultsAutocorrectHost.classList.contains("hidden");
     cancelResultsLoader();
+    if (preserveBanner && bannerWasVisible && resultsAutocorrectHost) {
+      lastAutocorrectChanges = savedChanges;
+      resultsAutocorrectHost.innerHTML = savedBannerHtml;
+      resultsAutocorrectHost.classList.remove("hidden");
+    }
     if (!resultsLoaderHost || !resultsContent) return null;
 
     resultsContent.classList.add("hidden");
@@ -1464,9 +1532,10 @@
     loaderState.finishStartProgress = loaderState.progress;
   }
 
-  async function runRegularSearch(query, pushUrl = true) {
+  async function runRegularSearch(query, pushUrl = true, options = {}) {
     const reqId = ++navRequestId;
     const q = (query || "").trim();
+    const skipAutocorrect = Boolean(options && options.skipAutocorrect);
     if (!q) {
       if (pushUrl) history.pushState({}, "", "/");
       showView("home");
@@ -1476,14 +1545,45 @@
 
     homeSearchInput.value = q;
     headerSearchInput.value = q;
-    if (pushUrl) history.pushState({}, "", `/?q=${encodeURIComponent(q)}`);
+    if (pushUrl) {
+      const nextUrl = skipAutocorrect
+        ? `/?q=${encodeURIComponent(q)}&no_correct=1`
+        : `/?q=${encodeURIComponent(q)}`;
+      history.pushState({}, "", nextUrl);
+    }
 
     showView("results");
-    const loader = startResultsLoader(reqId);
+    clearAutocorrectBanner();
+
+    let effectiveQuery = q;
+    let hasCorrection = false;
+    if (!skipAutocorrect) {
+      try {
+        const acRes = await fetch(`/api/autocorrect?q=${encodeURIComponent(q)}`);
+        if (acRes.ok) {
+          const acData = await acRes.json();
+          if (reqId !== navRequestId) return;
+          if (acData && acData.changed && acData.corrected) {
+            effectiveQuery = acData.corrected;
+            hasCorrection = true;
+            renderAutocorrectBanner(q, effectiveQuery, acData.changes || []);
+          }
+        }
+      } catch {
+        // If autocorrect check fails, continue silently with the original query.
+      }
+    }
+    if (reqId !== navRequestId) return;
+
+    const loader = startResultsLoader(reqId, hasCorrection);
+    if (hasCorrection && resultsAutocorrectHost) {
+      // Re-bind click handler after startResultsLoader restored banner HTML
+      bindAutocorrectBannerEvents(q);
+    }
 
     let data;
     try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+      const res = await fetch(`/api/search?q=${encodeURIComponent(effectiveQuery)}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       data = await res.json();
     } catch (err) {
@@ -1518,7 +1618,7 @@
         const empty = document.createElement("div");
         empty.className = "empty-state";
         empty.innerHTML = `
-          <p>No results found for <strong>${escapeHtml(q)}</strong>.</p>
+          <p>No results found for <strong>${escapeHtml(effectiveQuery)}</strong>.</p>
           <p style="margin-top:8px;font-size:0.86rem;">Check Settings (⚙️) to make sure your Kiwix files and HTML folder are enabled.</p>`;
         resultsList.appendChild(empty);
         return;
@@ -2308,7 +2408,7 @@
     const params = new URLSearchParams(window.location.search);
     if (params.get("q")) {
       setAiModeActive(false);
-      runNonAiSearch(params.get("q"), false);
+      runNonAiSearch(params.get("q"), false, { skipAutocorrect: params.get("no_correct") === "1" });
     } else if (params.get("view") === "browse") {
       openBrowse(false);
     } else if (params.get("view") === "ai" && appState?.config?.ollama_enabled) {
@@ -2320,10 +2420,362 @@
     }
   });
 
+  // --- Setup Advisor Modal ---
+  const openAdvisorBtn = $("openAdvisorBtn");
+  const advisorModal = $("advisorModal");
+  const closeAdvisorBtn = $("closeAdvisorBtn");
+  const advisorDoneBtn = $("advisorDoneBtn");
+  const advisorOfflineBtn = $("advisorOfflineBtn");
+  const advisorOnlineBtn = $("advisorOnlineBtn");
+  const advisorLastUpdated = $("advisorLastUpdated");
+  const advisorUpdateListsBtn = $("advisorUpdateListsBtn");
+  const advisorScanPcBtn = $("advisorScanPcBtn");
+  const advisorScanSummary = $("advisorScanSummary");
+  const advRamInput = $("advRamInput");
+  const advCpuInput = $("advCpuInput");
+  const advDiskInput = $("advDiskInput");
+  const advVramInput = $("advVramInput");
+  const advBudgetInput = $("advBudgetInput");
+  const advisorGetRecsBtn = $("advisorGetRecsBtn");
+  const advisorBenchmarkBtn = $("advisorBenchmarkBtn");
+  const advisorBenchmarkOut = $("advisorBenchmarkOut");
+  const advisorResults = $("advisorResults");
+
+  let advisorOnlineMode = false;
+  const advisorPrefs = {
+    chat_style: "straightforward",
+    is_coder: false,
+    speed: "balanced",
+  };
+
+  function syncAdvisorModeUi() {
+    if (!advisorOfflineBtn || !advisorOnlineBtn || !advisorUpdateListsBtn) return;
+    advisorOfflineBtn.classList.toggle("active", !advisorOnlineMode);
+    advisorOnlineBtn.classList.toggle("active", advisorOnlineMode);
+    advisorUpdateListsBtn.classList.toggle("hidden", !advisorOnlineMode);
+  }
+
+  function renderAdvisorStateMeta(state) {
+    if (!advisorLastUpdated || !state) return;
+    const benchNote = state.local_benchmark_count ? ` · ${state.local_benchmark_count} tested locally` : "";
+    if (state.last_updated) {
+      advisorLastUpdated.textContent = `Last updated: ${state.last_updated} (${state.ollama_count} AIs · ${state.kiwix_count} Kiwix${benchNote})`;
+    } else {
+      advisorLastUpdated.textContent = `Starter list — not yet updated (${state.ollama_count} AIs · ${state.kiwix_count} Kiwix${benchNote})`;
+    }
+  }
+
+  async function openAdvisorModal() {
+    if (!advisorModal) return;
+    advisorModal.classList.remove("hidden");
+    syncAdvisorModeUi();
+    try {
+      const res = await fetch("/api/advisor/state");
+      if (res.ok) {
+        renderAdvisorStateMeta(await res.json());
+      }
+    } catch {
+      // Keep default text if unreachable
+    }
+  }
+
+  function closeAdvisorModal() {
+    if (!advisorModal) return;
+    advisorModal.classList.add("hidden");
+  }
+
+  if (openAdvisorBtn) {
+    openAdvisorBtn.addEventListener("click", openAdvisorModal);
+  }
+  if (closeAdvisorBtn) {
+    closeAdvisorBtn.addEventListener("click", closeAdvisorModal);
+  }
+  if (advisorDoneBtn) {
+    advisorDoneBtn.addEventListener("click", closeAdvisorModal);
+  }
+  if (advisorModal) {
+    advisorModal.addEventListener("click", (e) => {
+      if (e.target === advisorModal) closeAdvisorModal();
+    });
+  }
+  if (advisorOfflineBtn) {
+    advisorOfflineBtn.addEventListener("click", () => {
+      advisorOnlineMode = false;
+      syncAdvisorModeUi();
+    });
+  }
+  if (advisorOnlineBtn) {
+    advisorOnlineBtn.addEventListener("click", () => {
+      advisorOnlineMode = true;
+      syncAdvisorModeUi();
+    });
+  }
+
+  // Preference segmented buttons
+  document.querySelectorAll("#advisorModal [data-pref]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.pref;
+      const val = btn.dataset.value;
+      if (key === "is_coder") {
+        advisorPrefs.is_coder = val === "true";
+      } else {
+        advisorPrefs[key] = val;
+      }
+      const group = btn.parentElement;
+      if (group) {
+        group.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      }
+    });
+  });
+
+  if (advisorScanPcBtn) {
+    advisorScanPcBtn.addEventListener("click", async () => {
+      const prevText = advisorScanPcBtn.textContent;
+      advisorScanPcBtn.disabled = true;
+      advisorScanPcBtn.textContent = "Scanning...";
+      try {
+        const res = await fetch("/api/advisor/specs");
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        if (data.ram_gb > 0) advRamInput.value = String(data.ram_gb);
+        if (data.cpu_cores > 0) advCpuInput.value = String(data.cpu_cores);
+        if (data.free_disk_gb > 0) {
+          advDiskInput.value = String(data.free_disk_gb);
+          // Suggest a comfortable default Kiwix budget (~40% of free space, capped at 120 GB)
+          const suggested = Math.max(5, Math.min(120, Math.round(data.free_disk_gb * 0.4)));
+          advBudgetInput.value = String(suggested);
+        }
+        advVramInput.value = String(data.vram_gb || 0);
+        if (advisorScanSummary) {
+          const gpuNote = data.gpu_name ? ` · GPU: ${data.gpu_name} (${data.vram_gb} GB VRAM)` : " · No NVIDIA GPU detected (CPU/RAM mode)";
+          advisorScanSummary.textContent = `Detected ${data.os_name}: ${data.ram_gb} GB RAM · ${data.cpu_cores} cores · ${data.free_disk_gb} GB free${gpuNote}`;
+          advisorScanSummary.classList.remove("hidden");
+        }
+        showToast("PC specs loaded — you can edit any field manually.");
+      } catch (err) {
+        showToast(`Could not scan PC specs (${err.message || err}).`);
+      } finally {
+        advisorScanPcBtn.disabled = false;
+        advisorScanPcBtn.textContent = prevText;
+      }
+    });
+  }
+
+  if (advisorUpdateListsBtn) {
+    advisorUpdateListsBtn.addEventListener("click", async () => {
+      const prevText = advisorUpdateListsBtn.textContent;
+      advisorUpdateListsBtn.disabled = true;
+      advisorUpdateListsBtn.textContent = "Updating...";
+      try {
+        const res = await fetch("/api/advisor/update", { method: "POST" });
+        const data = await res.json();
+        if (data?.state) renderAdvisorStateMeta(data.state);
+        if (!res.ok || !data?.ok) {
+          showToast(data?.error || "Could not update lists right now.");
+          return;
+        }
+        const parts = [];
+        if (data.kiwix_updated) parts.push("Kiwix");
+        if (data.ollama_updated) parts.push("Ollama");
+        showToast(`Updated ${parts.join(" & ")} lists!`);
+      } catch (err) {
+        showToast(`Update failed (${err.message || err}).`);
+      } finally {
+        advisorUpdateListsBtn.disabled = false;
+        advisorUpdateListsBtn.textContent = prevText;
+      }
+    });
+  }
+
+  if (advisorBenchmarkBtn) {
+    advisorBenchmarkBtn.addEventListener("click", async () => {
+      const prevText = advisorBenchmarkBtn.textContent;
+      advisorBenchmarkBtn.disabled = true;
+      advisorBenchmarkBtn.textContent = "Testing...";
+      if (advisorBenchmarkOut) {
+        advisorBenchmarkOut.innerHTML = `<p class="advisor-rec-meta">Running quick speed test on installed Ollama models...</p>`;
+        advisorBenchmarkOut.classList.remove("hidden");
+      }
+      try {
+        const res = await fetch("/api/advisor/benchmark", { method: "POST" });
+        const data = await res.json();
+        if (data?.state) renderAdvisorStateMeta(data.state);
+        if (!res.ok || !data?.ok) {
+          if (advisorBenchmarkOut) {
+            advisorBenchmarkOut.innerHTML = `<p class="advisor-rec-meta">${escapeHtml(data?.error || "Could not run benchmark.")}</p>`;
+          }
+          return;
+        }
+        if (advisorBenchmarkOut) {
+          const rows = (data.results || []).map((r, idx) => `
+            <div class="advisor-bench-row">
+              <div>
+                <strong>#${idx + 1} ${escapeHtml(r.model)}</strong>
+                <span class="advisor-cred-badge local">Tested on this PC</span>
+              </div>
+              <div class="advisor-rec-meta">
+                <strong>${escapeHtml(r.tokens_per_sec)} tok/s</strong> (${escapeHtml(r.speed_tier)}) · ${escapeHtml(r.total_sec)}s total
+              </div>
+            </div>`).join("");
+          const errNote = (data.errors || []).length
+            ? `<p class="advisor-rec-meta">Skipped: ${escapeHtml(data.errors.join("; "))}</p>`
+            : "";
+          advisorBenchmarkOut.innerHTML = rows + errNote;
+        }
+        showToast("Benchmark saved! Re-run Get Recommendations to rank with real speeds.");
+      } catch (err) {
+        if (advisorBenchmarkOut) {
+          advisorBenchmarkOut.innerHTML = `<p class="advisor-rec-meta">Benchmark failed (${escapeHtml(err.message || err)}).</p>`;
+        }
+      } finally {
+        advisorBenchmarkBtn.disabled = false;
+        advisorBenchmarkBtn.textContent = prevText;
+      }
+    });
+  }
+
+  function renderAdvisorResults(data) {
+    if (!advisorResults) return;
+    const ollamaRecs = data.ollama_recommendations || [];
+    const aiSettings = data.suggested_ai_settings || {};
+    const kiwixBundle = data.kiwix_bundle || [];
+    const kiwixSkipped = data.kiwix_skipped || [];
+
+    const ollamaHtml = ollamaRecs.map((m, idx) => {
+      const bench = m.benchmark || {};
+      const badgeCls = bench.source === "local_benchmark"
+        ? "local"
+        : (bench.source === "community" ? "community" : "");
+      const speedText = bench.tokens_per_sec
+        ? (bench.source === "local_benchmark"
+            ? `${bench.tokens_per_sec} tok/s measured (${bench.speed_tier || ""})`
+            : `~${bench.tokens_per_sec} tok/s ${bench.env_label || "est."}`)
+        : "";
+      return `
+      <div class="advisor-rec-card">
+        <div class="advisor-rec-top">
+          <span class="advisor-rec-title">#${idx + 1} ${escapeHtml(m.name || m.id)}</span>
+          <span class="advisor-rec-meta">~${escapeHtml(m.size_gb)} GB · ${escapeHtml(m.fit_label || "")}</span>
+        </div>
+        <div class="advisor-rec-actions">
+          ${bench.credibility_label ? `<span class="advisor-cred-badge ${badgeCls}">${escapeHtml(bench.credibility_label)}</span>` : ""}
+          ${speedText ? `<span class="advisor-rec-meta">${escapeHtml(speedText)}</span>` : ""}
+        </div>
+        <p class="advisor-rec-summary">${escapeHtml(m.summary || "")}</p>
+        <div class="advisor-rec-meta">${escapeHtml(m.why || "")}</div>
+        <div class="advisor-rec-actions">
+          <code class="advisor-cmd-code">${escapeHtml(m.pull_cmd || ("ollama pull " + m.id))}</code>
+          <button type="button" class="secondary-btn advisor-copy-btn" data-copy="${escapeHtml(m.pull_cmd || ("ollama pull " + m.id))}">Copy</button>
+          ${advisorOnlineMode && m.url ? `<a class="secondary-btn advisor-link-btn" href="${escapeHtml(m.url)}" target="_blank" rel="noopener">Open on Ollama ↗</a>` : ""}
+        </div>
+      </div>`;
+    }).join("");
+
+    const topicLabels = {
+      wikipedia: "Wikipedia",
+      simple_wiki: "Simple Wiki",
+      books: "Books",
+      howto: "How-To",
+      medical: "Medical",
+      tech: "Tech",
+      science: "Science",
+      reference: "Reference",
+    };
+
+    const kiwixHtml = kiwixBundle.length
+      ? kiwixBundle.map((z) => `
+        <div class="advisor-rec-card">
+          <div class="advisor-rec-top">
+            <span class="advisor-rec-title">${escapeHtml(z.title)}</span>
+            <span class="advisor-rec-meta">${escapeHtml(topicLabels[z.topic] || z.topic)} · ~${escapeHtml(z.size_gb)} GB${z.updated ? ` · ${escapeHtml(z.updated)}` : ""}</span>
+          </div>
+          ${z.summary ? `<p class="advisor-rec-summary">${escapeHtml(z.summary)}</p>` : ""}
+          ${advisorOnlineMode && z.url ? `<div class="advisor-rec-actions"><a class="secondary-btn advisor-link-btn" href="${escapeHtml(z.url)}" target="_blank" rel="noopener">Download / View ↗</a></div>` : ""}
+        </div>`).join("")
+      : `<p class="advisor-rec-summary">No archives fit inside ${escapeHtml(data.budget_gb)} GB for the selected topics. Try raising your budget.</p>`;
+
+    const skippedHtml = kiwixSkipped.length
+      ? `<p class="advisor-rec-meta" style="margin-top:8px;">Too large for remaining budget: ${kiwixSkipped.map((z) => `${escapeHtml(z.title)} (~${escapeHtml(z.size_gb)} GB)`).join(", ")}</p>`
+      : "";
+
+    advisorResults.innerHTML = `
+      <div class="advisor-rec-group">
+        <h4>Recommended Ollama AI</h4>
+        ${aiSettings.tip ? `<p class="advisor-tip">💡 ${escapeHtml(aiSettings.tip)}</p>` : ""}
+        <div class="advisor-card-list">${ollamaHtml}</div>
+      </div>
+      <div class="advisor-rec-group">
+        <h4>Best Kiwix Bundle for ${escapeHtml(data.budget_gb)} GB</h4>
+        <div class="advisor-storage-summary">
+          Estimated total: <strong>${escapeHtml(data.used_gb)} GB</strong> / ${escapeHtml(data.budget_gb)} GB (${escapeHtml(data.remaining_gb)} GB remaining)
+        </div>
+        <div class="advisor-card-list">${kiwixHtml}</div>
+        ${skippedHtml}
+      </div>`;
+
+    advisorResults.querySelectorAll(".advisor-copy-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const text = btn.dataset.copy || "";
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast(`Copied: ${text}`);
+        } catch {
+          showToast(text);
+        }
+      });
+    });
+
+    if (data.cache_state) {
+      renderAdvisorStateMeta(data.cache_state);
+    }
+    advisorResults.classList.remove("hidden");
+    advisorResults.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  if (advisorGetRecsBtn) {
+    advisorGetRecsBtn.addEventListener("click", async () => {
+      const checkedTopics = Array.from(
+        document.querySelectorAll("#advisorModal .advisor-topic-chip input:checked")
+      ).map((el) => el.value);
+
+      const payload = {
+        specs: {
+          ram_gb: Number(advRamInput.value) || 8,
+          cpu_cores: Number(advCpuInput.value) || 4,
+          free_disk_gb: Number(advDiskInput.value) || 50,
+          vram_gb: Number(advVramInput.value) || 0,
+        },
+        prefs: { ...advisorPrefs },
+        kiwix_plan: {
+          budget_gb: Number(advBudgetInput.value) || 20,
+          topics: checkedTopics,
+        },
+      };
+
+      advisorGetRecsBtn.disabled = true;
+      advisorGetRecsBtn.textContent = "Calculating...";
+      try {
+        const res = await fetch("/api/advisor/recommend", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        renderAdvisorResults(data);
+      } catch (err) {
+        showToast(`Could not generate recommendations (${err.message || err}).`);
+      } finally {
+        advisorGetRecsBtn.disabled = false;
+        advisorGetRecsBtn.textContent = "Get Recommendations";
+      }
+    });
+  }
+
   // Init
   loadConfig().then(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get("q")) runNonAiSearch(params.get("q"), false);
+    if (params.get("q")) runNonAiSearch(params.get("q"), false, { skipAutocorrect: params.get("no_correct") === "1" });
     else if (params.get("view") === "browse") openBrowse(false);
     else if (params.get("view") === "ai" && appState?.config?.ollama_enabled) openAiModeWithPrompt("", false);
     else showView("home");

@@ -133,10 +133,13 @@
 
     <!-- Results View -->
     <section id="resultsView" class="results-view hidden">
-      <div id="resultsLoaderHost" class="results-loader-host hidden"></div>
-      <div id="resultsContent" class="results-content">
-        <div id="resultsMeta" class="results-meta"></div>
-        <div id="resultsList" class="results-list"></div>
+      <div id="resultsAutocorrectHost" class="results-autocorrect-host hidden"></div>
+      <div class="results-body">
+        <div id="resultsLoaderHost" class="results-loader-host hidden"></div>
+        <div id="resultsContent" class="results-content">
+          <div id="resultsMeta" class="results-meta"></div>
+          <div id="resultsList" class="results-list"></div>
+        </div>
       </div>
     </section>
 
@@ -369,6 +372,16 @@
 
         <div class="setting-row inline-row">
           <div>
+            <label>Setup Advisor (AI &amp; Kiwix)</label>
+            <p class="setting-help">Get recommended Ollama models and a best-fit Kiwix bundle for your PC specs and storage budget.</p>
+          </div>
+          <button type="button" id="openAdvisorBtn" class="secondary-btn">✨ Open Advisor</button>
+        </div>
+
+        <div class="setting-divider"></div>
+
+        <div class="setting-row inline-row">
+          <div>
             <label for="ollamaEnabledToggle">Ollama AI Mode</label>
             <p class="setting-help">Show the <strong>✨ AI Mode</strong> button in the search bar to ask local Ollama models.</p>
           </div>
@@ -438,6 +451,129 @@
       <div class="modal-footer">
         <button id="cancelSettingsBtn" class="secondary-btn">Cancel</button>
         <button id="saveSettingsBtn" class="primary-btn">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Setup Advisor Modal -->
+  <div id="advisorModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="advisorTitle">
+    <div class="modal-card advisor-modal-card">
+      <div class="modal-header">
+        <h2 id="advisorTitle">✨ AI &amp; Kiwix Setup Advisor</h2>
+        <button type="button" id="closeAdvisorBtn" class="icon-btn" aria-label="Close Setup Advisor">✕</button>
+      </div>
+      <div class="modal-body advisor-body">
+        <!-- Connection Mode & Freshness -->
+        <div class="advisor-status-bar">
+          <div class="advisor-mode-group">
+            <div class="theme-segmented" role="tablist" aria-label="Catalog mode">
+              <button type="button" id="advisorOfflineBtn" class="seg-btn active">Offline</button>
+              <button type="button" id="advisorOnlineBtn" class="seg-btn">Online</button>
+            </div>
+            <span id="advisorLastUpdated" class="advisor-updated-text">Starter list — not yet updated</span>
+          </div>
+          <button type="button" id="advisorUpdateListsBtn" class="secondary-btn hidden">↻ Update AI &amp; Kiwix Lists</button>
+        </div>
+
+        <!-- Step 1: System Specs -->
+        <div class="advisor-section">
+          <div class="advisor-section-head">
+            <div>
+              <h3>1. PC Specs</h3>
+              <p class="setting-help">Click Scan My PC (optional) or type custom specs for another device.</p>
+            </div>
+            <button type="button" id="advisorScanPcBtn" class="secondary-btn">Scan My PC</button>
+          </div>
+          <div class="advisor-specs-grid">
+            <label class="advisor-field">
+              <span>RAM (GB)</span>
+              <input id="advRamInput" type="number" min="1" max="1024" step="0.5" value="16" class="text-input" />
+            </label>
+            <label class="advisor-field">
+              <span>CPU Cores</span>
+              <input id="advCpuInput" type="number" min="1" max="256" step="1" value="8" class="text-input" />
+            </label>
+            <label class="advisor-field">
+              <span>Free Disk (GB)</span>
+              <input id="advDiskInput" type="number" min="1" max="20000" step="1" value="100" class="text-input" />
+            </label>
+            <label class="advisor-field">
+              <span>GPU VRAM (GB)</span>
+              <input id="advVramInput" type="number" min="0" max="256" step="0.5" value="0" class="text-input" />
+            </label>
+          </div>
+          <p id="advisorScanSummary" class="advisor-scan-summary hidden"></p>
+        </div>
+
+        <!-- Step 2: AI Preferences -->
+        <div class="advisor-section">
+          <h3>2. Your AI Preferences</h3>
+          <div class="advisor-prefs-grid">
+            <div class="advisor-pref-item">
+              <span class="advisor-pref-label">Conversation Style</span>
+              <div class="theme-segmented">
+                <button type="button" class="seg-btn active" data-pref="chat_style" data-value="straightforward">Straightforward</button>
+                <button type="button" class="seg-btn" data-pref="chat_style" data-value="long">Long Convos</button>
+              </div>
+            </div>
+            <div class="advisor-pref-item">
+              <span class="advisor-pref-label">Are you a coder?</span>
+              <div class="theme-segmented">
+                <button type="button" class="seg-btn active" data-pref="is_coder" data-value="false">No</button>
+                <button type="button" class="seg-btn" data-pref="is_coder" data-value="true">Yes</button>
+              </div>
+            </div>
+            <div class="advisor-pref-item">
+              <span class="advisor-pref-label">Response Speed</span>
+              <div class="theme-segmented">
+                <button type="button" class="seg-btn" data-pref="speed" data-value="fast">Fast</button>
+                <button type="button" class="seg-btn active" data-pref="speed" data-value="balanced">Balanced</button>
+                <button type="button" class="seg-btn" data-pref="speed" data-value="thorough">Smarter (Slower)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 3: Kiwix Storage Budget -->
+        <div class="advisor-section">
+          <div class="advisor-section-head">
+            <div>
+              <h3>3. Best Kiwix for Storage Budget</h3>
+              <p class="setting-help">Pick how much space to spend and check what you want to prioritize.</p>
+            </div>
+            <label class="advisor-budget-wrap">
+              <span>Budget (GB)</span>
+              <input id="advBudgetInput" type="number" min="0.5" max="10000" step="0.5" value="25" class="text-input advisor-budget-input" />
+            </label>
+          </div>
+          <div class="advisor-topics-grid">
+            <label class="advisor-topic-chip"><input type="checkbox" value="wikipedia" checked /><span>Wikipedia</span></label>
+            <label class="advisor-topic-chip"><input type="checkbox" value="simple_wiki" /><span>Simple Wikipedia</span></label>
+            <label class="advisor-topic-chip"><input type="checkbox" value="books" checked /><span>Books (Gutenberg / Wikisource)</span></label>
+            <label class="advisor-topic-chip"><input type="checkbox" value="howto" checked /><span>How-To &amp; DIY</span></label>
+            <label class="advisor-topic-chip"><input type="checkbox" value="medical" checked /><span>Medical (MDWiki)</span></label>
+            <label class="advisor-topic-chip"><input type="checkbox" value="tech" /><span>Tech &amp; Coding</span></label>
+            <label class="advisor-topic-chip"><input type="checkbox" value="science" /><span>Science &amp; Math</span></label>
+            <label class="advisor-topic-chip"><input type="checkbox" value="reference" /><span>Dictionary &amp; Travel</span></label>
+          </div>
+        </div>
+
+        <div class="advisor-section">
+          <div class="advisor-section-head">
+            <div>
+              <h3>Real-Life Speed Test (Optional)</h3>
+              <p class="setting-help">Benchmarks your already-installed Ollama models on this exact PC for real tokens/sec instead of guessing.</p>
+            </div>
+            <button type="button" id="advisorBenchmarkBtn" class="secondary-btn">⚡ Benchmark Installed Models</button>
+          </div>
+          <div id="advisorBenchmarkOut" class="advisor-benchmark-out hidden"></div>
+        </div>
+
+        <div id="advisorResults" class="advisor-results hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="advisorDoneBtn" class="secondary-btn">Close</button>
+        <button type="button" id="advisorGetRecsBtn" class="primary-btn">Get Recommendations</button>
       </div>
     </div>
   </div>

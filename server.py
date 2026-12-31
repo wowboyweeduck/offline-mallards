@@ -133,6 +133,512 @@ DEFAULT_READS_DIR = str(BASE_DIR / "reads")
 DEFAULT_MAPS_DIR = str(BASE_DIR / "maps")
 DEFAULT_AUDIO_DIR = str(BASE_DIR / "audio")
 MAPS_PINS_PATH = DATA_DIR / "maps_pins.json"
+AUTOCORRECT_IGNORED_PATH = DATA_DIR / "autocorrect_ignored.json"
+ADVISOR_CACHE_PATH = DATA_DIR / "advisor_cache.json"
+
+DEFAULT_OLLAMA_CATALOG: list[dict[str, Any]] = [
+    {
+        "id": "qwen2.5:1.5b",
+        "name": "Qwen 2.5 (1.5B)",
+        "size_gb": 1.0,
+        "min_ram_gb": 4,
+        "recommended_vram_gb": 2,
+        "params_b": 1.5,
+        "tags": ["fast", "concise", "general"],
+        "summary": "Ultra-fast lightweight assistant for quick, straightforward answers on low-RAM PCs.",
+        "url": "https://ollama.com/library/qwen2.5",
+        "pull_cmd": "ollama pull qwen2.5:1.5b",
+    },
+    {
+        "id": "llama3.2:3b",
+        "name": "Llama 3.2 (3B)",
+        "size_gb": 2.0,
+        "min_ram_gb": 6,
+        "recommended_vram_gb": 3,
+        "params_b": 3.0,
+        "tags": ["fast", "concise", "general"],
+        "summary": "Snappy everyday helper that balances speed and solid general knowledge.",
+        "url": "https://ollama.com/library/llama3.2",
+        "pull_cmd": "ollama pull llama3.2:3b",
+    },
+    {
+        "id": "qwen2.5-coder:3b",
+        "name": "Qwen 2.5 Coder (3B)",
+        "size_gb": 1.9,
+        "min_ram_gb": 6,
+        "recommended_vram_gb": 3,
+        "params_b": 3.0,
+        "tags": ["fast", "coding", "concise"],
+        "summary": "Compact coding specialist ideal for laptops and quick debugging questions.",
+        "url": "https://ollama.com/library/qwen2.5-coder",
+        "pull_cmd": "ollama pull qwen2.5-coder:3b",
+    },
+    {
+        "id": "gemma3:4b",
+        "name": "Gemma 3 (4B)",
+        "size_gb": 3.3,
+        "min_ram_gb": 8,
+        "recommended_vram_gb": 4,
+        "params_b": 4.0,
+        "tags": ["balanced", "concise", "long", "general"],
+        "summary": "Clean, readable writer with strong everyday reasoning on 8 GB+ RAM systems.",
+        "url": "https://ollama.com/library/gemma3",
+        "pull_cmd": "ollama pull gemma3:4b",
+    },
+    {
+        "id": "qwen2.5-coder:7b",
+        "name": "Qwen 2.5 Coder (7B)",
+        "size_gb": 4.7,
+        "min_ram_gb": 12,
+        "recommended_vram_gb": 6,
+        "params_b": 7.0,
+        "tags": ["balanced", "coding", "long"],
+        "summary": "Excellent all-around coding model for multi-file logic, refactoring, and scripts.",
+        "url": "https://ollama.com/library/qwen2.5-coder",
+        "pull_cmd": "ollama pull qwen2.5-coder:7b",
+    },
+    {
+        "id": "llama3.1:8b",
+        "name": "Llama 3.1 (8B)",
+        "size_gb": 4.9,
+        "min_ram_gb": 12,
+        "recommended_vram_gb": 6,
+        "params_b": 8.0,
+        "tags": ["balanced", "long", "general"],
+        "summary": "Great long-conversation model with strong context memory and natural tone.",
+        "url": "https://ollama.com/library/llama3.1",
+        "pull_cmd": "ollama pull llama3.1:8b",
+    },
+    {
+        "id": "deepseek-r1:8b",
+        "name": "DeepSeek R1 (8B)",
+        "size_gb": 5.2,
+        "min_ram_gb": 12,
+        "recommended_vram_gb": 6,
+        "params_b": 8.0,
+        "tags": ["thorough", "long", "reasoning", "coding"],
+        "summary": "Step-by-step thinking model great for math, tricky bugs, and deep questions.",
+        "url": "https://ollama.com/library/deepseek-r1",
+        "pull_cmd": "ollama pull deepseek-r1:8b",
+    },
+    {
+        "id": "qwen2.5:14b",
+        "name": "Qwen 2.5 (14B)",
+        "size_gb": 9.0,
+        "min_ram_gb": 20,
+        "recommended_vram_gb": 12,
+        "params_b": 14.0,
+        "tags": ["thorough", "long", "general", "reasoning"],
+        "summary": "High-accuracy assistant for detailed explanations and longer chats on beefier PCs.",
+        "url": "https://ollama.com/library/qwen2.5",
+        "pull_cmd": "ollama pull qwen2.5:14b",
+    },
+    {
+        "id": "qwen2.5-coder:14b",
+        "name": "Qwen 2.5 Coder (14B)",
+        "size_gb": 9.0,
+        "min_ram_gb": 20,
+        "recommended_vram_gb": 12,
+        "params_b": 14.0,
+        "tags": ["thorough", "coding", "long"],
+        "summary": "Strong local coding model for architecture, debugging, and larger codebases.",
+        "url": "https://ollama.com/library/qwen2.5-coder",
+        "pull_cmd": "ollama pull qwen2.5-coder:14b",
+    },
+    {
+        "id": "deepseek-r1:14b",
+        "name": "DeepSeek R1 (14B)",
+        "size_gb": 9.0,
+        "min_ram_gb": 20,
+        "recommended_vram_gb": 12,
+        "params_b": 14.0,
+        "tags": ["thorough", "reasoning", "long", "coding"],
+        "summary": "Deep reasoning powerhouse for complex problems when speed is less critical.",
+        "url": "https://ollama.com/library/deepseek-r1",
+        "pull_cmd": "ollama pull deepseek-r1:14b",
+    },
+    {
+        "id": "qwen2.5-coder:32b",
+        "name": "Qwen 2.5 Coder (32B)",
+        "size_gb": 19.0,
+        "min_ram_gb": 36,
+        "recommended_vram_gb": 24,
+        "params_b": 32.0,
+        "tags": ["thorough", "coding", "long", "reasoning"],
+        "summary": "Workstation-class coding model for high-RAM PCs or 24 GB+ GPUs.",
+        "url": "https://ollama.com/library/qwen2.5-coder",
+        "pull_cmd": "ollama pull qwen2.5-coder:32b",
+    },
+    {
+        "id": "qwen2.5:32b",
+        "name": "Qwen 2.5 (32B)",
+        "size_gb": 19.0,
+        "min_ram_gb": 36,
+        "recommended_vram_gb": 24,
+        "params_b": 32.0,
+        "tags": ["thorough", "long", "general", "reasoning"],
+        "summary": "Flagship-feel local general model if you have 36 GB+ RAM or a 24 GB GPU.",
+        "url": "https://ollama.com/library/qwen2.5",
+        "pull_cmd": "ollama pull qwen2.5:32b",
+    },
+]
+
+DEFAULT_KIWIX_CATALOG: list[dict[str, Any]] = [
+    {
+        "id": "wikipedia_en_top_mini",
+        "family": "wikipedia",
+        "title": "Wikipedia (Top Articles, Mini)",
+        "topic": "wikipedia",
+        "size_gb": 0.4,
+        "updated": "",
+        "summary": "Top 50k–100k most popular Wikipedia articles (summaries/intro, no images).",
+        "url": "https://library.kiwix.org/#lang=eng&category=wikipedia",
+        "tier": 1,
+    },
+    {
+        "id": "wikipedia_en_top_nopic",
+        "family": "wikipedia",
+        "title": "Wikipedia (Top Articles, No Pictures)",
+        "topic": "wikipedia",
+        "size_gb": 2.0,
+        "updated": "",
+        "summary": "Full text of the most popular Wikipedia articles without images.",
+        "url": "https://library.kiwix.org/#lang=eng&category=wikipedia",
+        "tier": 2,
+    },
+    {
+        "id": "wikipedia_en_all_mini",
+        "family": "wikipedia",
+        "title": "Wikipedia (All Articles, Mini)",
+        "topic": "wikipedia",
+        "size_gb": 10.5,
+        "updated": "",
+        "summary": "Introductory sections for all English Wikipedia articles without images.",
+        "url": "https://library.kiwix.org/#lang=eng&category=wikipedia",
+        "tier": 3,
+    },
+    {
+        "id": "wikipedia_en_all_nopic",
+        "family": "wikipedia",
+        "title": "Wikipedia (All Articles, No Pictures)",
+        "topic": "wikipedia",
+        "size_gb": 54.0,
+        "updated": "",
+        "summary": "Every English Wikipedia article in full text, images stripped to save space.",
+        "url": "https://library.kiwix.org/#lang=eng&category=wikipedia",
+        "tier": 4,
+    },
+    {
+        "id": "wikipedia_en_all_maxi",
+        "family": "wikipedia",
+        "title": "Wikipedia (All Articles, With Pictures)",
+        "topic": "wikipedia",
+        "size_gb": 109.0,
+        "updated": "",
+        "summary": "Complete English Wikipedia with compressed images.",
+        "url": "https://library.kiwix.org/#lang=eng&category=wikipedia",
+        "tier": 5,
+    },
+    {
+        "id": "wikipedia_en_simple_nopic",
+        "family": "simple_wiki",
+        "title": "Simple English Wikipedia (No Pictures)",
+        "topic": "simple_wiki",
+        "size_gb": 0.6,
+        "updated": "",
+        "summary": "Easy-to-read Wikipedia covering essential topics quickly.",
+        "url": "https://library.kiwix.org/#lang=eng&q=simple",
+        "tier": 1,
+    },
+    {
+        "id": "wikipedia_en_simple_maxi",
+        "family": "simple_wiki",
+        "title": "Simple English Wikipedia (With Pictures)",
+        "topic": "simple_wiki",
+        "size_gb": 1.7,
+        "updated": "",
+        "summary": "Easy-to-read Wikipedia with images included.",
+        "url": "https://library.kiwix.org/#lang=eng&q=simple",
+        "tier": 2,
+    },
+    {
+        "id": "gutenberg_en_all",
+        "family": "gutenberg",
+        "title": "Project Gutenberg (English Books)",
+        "topic": "books",
+        "size_gb": 68.0,
+        "updated": "",
+        "summary": "Tens of thousands of classic public-domain books and literature.",
+        "url": "https://library.kiwix.org/#lang=eng&category=gutenberg",
+        "tier": 3,
+    },
+    {
+        "id": "wikisource_en_all_nopic",
+        "family": "wikisource",
+        "title": "Wikisource (Classic Texts & Docs)",
+        "topic": "books",
+        "size_gb": 8.0,
+        "updated": "",
+        "summary": "Large offline library of public-domain books, speeches, and historical texts.",
+        "url": "https://library.kiwix.org/#lang=eng&q=wikisource",
+        "tier": 2,
+    },
+    {
+        "id": "wikibooks_en_all_nopic",
+        "family": "wikibooks",
+        "title": "Wikibooks (Open Textbooks)",
+        "topic": "books",
+        "size_gb": 1.1,
+        "updated": "",
+        "summary": "Free open-source textbooks covering science, programming, history, and languages.",
+        "url": "https://library.kiwix.org/#lang=eng&q=wikibooks",
+        "tier": 1,
+    },
+    {
+        "id": "wikihow_en_maxi",
+        "family": "wikihow",
+        "title": "WikiHow (Practical Guides)",
+        "topic": "howto",
+        "size_gb": 12.0,
+        "updated": "",
+        "summary": "Illustrated step-by-step guides for repairs, cooking, crafts, and everyday life.",
+        "url": "https://library.kiwix.org/#lang=eng&q=wikihow",
+        "tier": 2,
+    },
+    {
+        "id": "appropedia_en_all_maxi",
+        "family": "appropedia",
+        "title": "Appropedia (Sustainability & DIY)",
+        "topic": "howto",
+        "size_gb": 0.9,
+        "updated": "",
+        "summary": "Practical DIY, water, solar, gardening, and off-grid engineering wiki.",
+        "url": "https://library.kiwix.org/#lang=eng&q=appropedia",
+        "tier": 1,
+    },
+    {
+        "id": "mdwiki_en_all",
+        "family": "mdwiki",
+        "title": "MDWiki (Medical Encyclopedia)",
+        "topic": "medical",
+        "size_gb": 1.9,
+        "updated": "",
+        "summary": "Offline medical reference articles curated for healthcare and first aid.",
+        "url": "https://library.kiwix.org/#lang=eng&q=mdwiki",
+        "tier": 1,
+    },
+    {
+        "id": "stackoverflow_en_nopic",
+        "family": "stackoverflow",
+        "title": "Stack Overflow (No Pictures)",
+        "topic": "tech",
+        "size_gb": 22.0,
+        "updated": "",
+        "summary": "Massive Q&A database for programming, debugging, and software engineering.",
+        "url": "https://library.kiwix.org/#lang=eng&category=stack_exchange",
+        "tier": 3,
+    },
+    {
+        "id": "devdocs_en_bundle",
+        "family": "devdocs",
+        "title": "DevDocs (Programming Docs)",
+        "topic": "tech",
+        "size_gb": 0.8,
+        "updated": "",
+        "summary": "Compact API docs for Python, JavaScript, HTML, CSS, and more.",
+        "url": "https://library.kiwix.org/#lang=eng&q=devdocs",
+        "tier": 1,
+    },
+    {
+        "id": "archlinux_en_all",
+        "family": "archwiki",
+        "title": "Arch Wiki (Linux Reference)",
+        "topic": "tech",
+        "size_gb": 0.3,
+        "updated": "",
+        "summary": "Deep, well-written guides on Linux administration, networking, and systems.",
+        "url": "https://library.kiwix.org/#lang=eng&q=archlinux",
+        "tier": 1,
+    },
+    {
+        "id": "phet_en_all",
+        "family": "phet",
+        "title": "PhET Interactive Science Sims",
+        "topic": "science",
+        "size_gb": 0.2,
+        "updated": "",
+        "summary": "Interactive offline physics, chemistry, biology, and math simulations.",
+        "url": "https://library.kiwix.org/#lang=eng&q=phet",
+        "tier": 1,
+    },
+    {
+        "id": "wikiversity_en_all_nopic",
+        "family": "wikiversity",
+        "title": "Wikiversity (Courses & Notes)",
+        "topic": "science",
+        "size_gb": 0.5,
+        "updated": "",
+        "summary": "Structured learning resources across math, science, and engineering.",
+        "url": "https://library.kiwix.org/#lang=eng&q=wikiversity",
+        "tier": 1,
+    },
+    {
+        "id": "wiktionary_en_all_nopic",
+        "family": "wiktionary",
+        "title": "Wiktionary (English Dictionary)",
+        "topic": "reference",
+        "size_gb": 1.4,
+        "updated": "",
+        "summary": "Comprehensive offline dictionary with definitions, etymology, and usage.",
+        "url": "https://library.kiwix.org/#lang=eng&q=wiktionary",
+        "tier": 1,
+    },
+    {
+        "id": "wikivoyage_en_all_maxi",
+        "family": "wikivoyage",
+        "title": "Wikivoyage (Travel Guides)",
+        "topic": "reference",
+        "size_gb": 1.1,
+        "updated": "",
+        "summary": "Worldwide offline travel guides, maps, and practical regional tips.",
+        "url": "https://library.kiwix.org/#lang=eng&q=wikivoyage",
+        "tier": 1,
+    },
+]
+
+
+def _classify_kiwix_topic(title: str, name: str, category: str) -> tuple[str, str, int]:
+    """Return (topic, family, tier) for a Kiwix OPDS entry."""
+    blob = f"{title} {name} {category}".lower()
+    if "simple" in blob and "wikipedia" in blob:
+        tier = 2 if "maxi" in blob else 1
+        return ("simple_wiki", "simple_wiki", tier)
+    if "wikipedia" in blob:
+        if "top" in blob:
+            tier = 1 if "mini" in blob else 2
+        elif "all" in blob:
+            tier = 3 if "mini" in blob else (4 if "nopic" in blob else 5)
+        else:
+            tier = 2
+        return ("wikipedia", "wikipedia", tier)
+    if "gutenberg" in blob:
+        return ("books", "gutenberg", 3)
+    if "wikisource" in blob:
+        return ("books", "wikisource", 2)
+    if "wikibooks" in blob:
+        return ("books", "wikibooks", 1)
+    if "wikihow" in blob:
+        return ("howto", "wikihow", 2)
+    if "appropedia" in blob or "ifixit" in blob or "surviv" in blob:
+        return ("howto", "howto_" + re.sub(r"[^a-z0-9]", "", name.lower())[:16], 1)
+    if "mdwiki" in blob or "medic" in blob or "health" in blob:
+        return ("medical", "mdwiki" if "mdwiki" in blob else "med_" + re.sub(r"[^a-z0-9]", "", name.lower())[:16], 1)
+    if "stackoverflow" in blob or "stack overflow" in blob:
+        return ("tech", "stackoverflow", 3)
+    if "devdocs" in blob:
+        return ("tech", "devdocs", 1)
+    if "archlinux" in blob or "arch wiki" in blob or "stackexchange" in blob or "mdn" in blob:
+        return ("tech", "tech_" + re.sub(r"[^a-z0-9]", "", name.lower())[:16], 1)
+    if "phet" in blob or "wikiversity" in blob or "math" in blob or "physics" in blob or "chem" in blob:
+        return ("science", "sci_" + re.sub(r"[^a-z0-9]", "", name.lower())[:16], 1)
+    if "wiktionary" in blob:
+        return ("reference", "wiktionary", 1)
+    if "wikivoyage" in blob:
+        return ("reference", "wikivoyage", 1)
+    fam = re.sub(r"[^a-z0-9]", "", name.lower())[:20] or "ref_item"
+    return ("reference", fam, 1)
+
+
+def detect_system_specs(storage_path: Path | None = None) -> dict[str, Any]:
+    """Best-effort local hardware scan using only Python stdlib."""
+    os_name = {"win32": "Windows", "darwin": "macOS"}.get(sys.platform, "Linux")
+    cpu_cores = int(os.cpu_count() or 1)
+
+    ram_gb = 0.0
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                ram_gb = round(stat.ullTotalPhys / (1024 ** 3), 1)
+        except Exception:
+            pass
+    else:
+        try:
+            pages = os.sysconf("SC_PHYS_PAGES")
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            if pages > 0 and page_size > 0:
+                ram_gb = round((pages * page_size) / (1024 ** 3), 1)
+        except Exception:
+            pass
+        if ram_gb <= 0:
+            try:
+                meminfo = Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore")
+                m = re.search(r"MemTotal:\s+(\d+)\s+kB", meminfo)
+                if m:
+                    ram_gb = round(int(m.group(1)) / (1024 ** 2), 1)
+            except Exception:
+                pass
+
+    free_disk_gb = 0.0
+    target = storage_path or DATA_DIR
+    try:
+        probe = target if target.exists() else DATA_DIR
+        if not probe.exists():
+            probe = Path.home()
+        usage = shutil.disk_usage(str(probe))
+        free_disk_gb = round(usage.free / (1024 ** 3), 1)
+    except Exception:
+        pass
+
+    gpu_name = ""
+    vram_gb = 0.0
+    try:
+        smi = shutil.which("nvidia-smi")
+        if smi:
+            kwargs: dict[str, Any] = {
+                "capture_output": True,
+                "text": True,
+                "timeout": 2.0,
+            }
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run(
+                [smi, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                **kwargs,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                first_line = proc.stdout.strip().splitlines()[0]
+                parts = [p.strip() for p in first_line.split(",")]
+                if len(parts) >= 2:
+                    gpu_name = parts[0]
+                    vram_gb = round(float(parts[1]) / 1024.0, 1)
+    except Exception:
+        pass
+
+    return {
+        "os_name": os_name,
+        "cpu_cores": cpu_cores,
+        "ram_gb": ram_gb,
+        "free_disk_gb": free_disk_gb,
+        "gpu_name": gpu_name,
+        "vram_gb": vram_gb,
+    }
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_SHORTCUT_EXTS = {
     "html": "com",
@@ -439,6 +945,467 @@ class ArticleTextExtractor(HTMLParser):
         return raw.strip()[: self.max_chars]
 
 
+COMMON_TYPOS: dict[str, str] = {
+    "teh": "the",
+    "hte": "the",
+    "adn": "and",
+    "nad": "and",
+    "taht": "that",
+    "thta": "that",
+    "wiht": "with",
+    "wtih": "with",
+    "yu": "you",
+    "yuo": "you",
+    "jsut": "just",
+    "konw": "know",
+    "knwo": "know",
+    "waht": "what",
+    "hwat": "what",
+    "whta": "what",
+    "wich": "which",
+    "whcih": "which",
+    "becuase": "because",
+    "beacuse": "because",
+    "becasue": "because",
+    "recieve": "receive",
+    "receve": "receive",
+    "seperate": "separate",
+    "definately": "definitely",
+    "definitly": "definitely",
+    "wierd": "weird",
+    "untill": "until",
+    "occured": "occurred",
+    "occurr": "occur",
+    "goverment": "government",
+    "governement": "government",
+    "enviroment": "environment",
+    "necesary": "necessary",
+    "neccessary": "necessary",
+    "tommorow": "tomorrow",
+    "tomorow": "tomorrow",
+    "diffrent": "different",
+    "diferent": "different",
+    "histroy": "history",
+    "hsitory": "history",
+    "scince": "science",
+    "sceince": "science",
+    "sciense": "science",
+    "phyiscs": "physics",
+    "phsyics": "physics",
+    "chemisty": "chemistry",
+    "chemsitry": "chemistry",
+    "geograhy": "geography",
+    "geograhpy": "geography",
+    "biolog": "biology",
+    "bioloigy": "biology",
+    "compter": "computer",
+    "computor": "computer",
+    "comuter": "computer",
+    "progam": "program",
+    "progarm": "program",
+    "interent": "internet",
+    "intenet": "internet",
+    "wether": "weather",
+    "weahter": "weather",
+    "knowlege": "knowledge",
+    "langauge": "language",
+    "languge": "language",
+    "mounatin": "mountain",
+    "moutain": "mountain",
+    "aniaml": "animal",
+    "animla": "animal",
+    "dinasour": "dinosaur",
+    "dinsoaur": "dinosaur",
+    "planit": "planet",
+    "plnaet": "planet",
+    "qunatum": "quantum",
+    "quantm": "quantum",
+    "socer": "soccer",
+    "soccerr": "soccer",
+    "dukk": "duck",
+    "dukc": "duck",
+    "malard": "mallard",
+    "malards": "mallards",
+    "wikipeda": "wikipedia",
+    "wikipeida": "wikipedia",
+    "wikipidea": "wikipedia",
+    "mesage": "message",
+    "messgae": "message",
+    "sentnce": "sentence",
+    "sentece": "sentence",
+    "sentnece": "sentence",
+    "exmaple": "example",
+    "exampel": "example",
+    "anwer": "answer",
+    "anser": "answer",
+    "qustion": "question",
+    "quesiton": "question",
+    "serach": "search",
+    "saerch": "search",
+    "resutls": "results",
+    "resuts": "results",
+    "reslut": "result",
+    "intresting": "interesting",
+    "intersting": "interesting",
+    "importnat": "important",
+    "imporant": "important",
+    "realy": "really",
+    "relly": "really",
+    "thier": "their",
+    "freind": "friend",
+    "beleive": "believe",
+    "peopel": "people",
+    "poeple": "people",
+    "persno": "person",
+    "bussiness": "business",
+    "busines": "business",
+    "calender": "calendar",
+    "camrea": "camera",
+    "coler": "color",
+    "coutry": "country",
+    "cntry": "country",
+    "excersise": "exercise",
+    "exercize": "exercise",
+    "famliy": "family",
+    "fave": "favorite",
+    "favrite": "favorite",
+    "firts": "first",
+    "foriegn": "foreign",
+    "forgt": "forget",
+    "genral": "general",
+    "guiter": "guitar",
+    "gutar": "guitar",
+    "hapen": "happen",
+    "happend": "happened",
+    "helth": "health",
+    "hieght": "height",
+    "holidy": "holiday",
+    "humna": "human",
+    "infromation": "information",
+    "infomation": "information",
+    "islnad": "island",
+    "libary": "library",
+    "librray": "library",
+    "littel": "little",
+    "machne": "machine",
+    "maching": "machine",
+    "medecine": "medicine",
+    "medcine": "medicine",
+    "millon": "million",
+    "minuet": "minute",
+    "mornig": "morning",
+    "musci": "music",
+    "natur": "nature",
+    "numbr": "number",
+    "numebr": "number",
+    "ocena": "ocean",
+    "ofline": "offline",
+    "origianl": "original",
+    "paernt": "parent",
+    "picutre": "picture",
+    "pictrue": "picture",
+    "piza": "pizza",
+    "politic": "politics",
+    "populaton": "population",
+    "posible": "possible",
+    "prolem": "problem",
+    "problme": "problem",
+    "quikly": "quickly",
+    "recpie": "recipe",
+    "receipe": "recipe",
+    "rember": "remember",
+    "remeber": "remember",
+    "resturant": "restaurant",
+    "restaraunt": "restaurant",
+    "rivver": "river",
+    "schol": "school",
+    "shcool": "school",
+    "sience": "science",
+    "simpe": "simple",
+    "smal": "small",
+    "sometime": "sometimes",
+    "somthing": "something",
+    "speling": "spelling",
+    "stor": "store",
+    "stroy": "story",
+    "studnt": "student",
+    "studnet": "student",
+    "suger": "sugar",
+    "suprise": "surprise",
+    "syrum": "syrup",
+    "systm": "system",
+    "techer": "teacher",
+    "techr": "teacher",
+    "teprature": "temperature",
+    "temprature": "temperature",
+    "toda": "today",
+    "todya": "today",
+    "togther": "together",
+    "togehter": "together",
+    "trvel": "travel",
+    "undestand": "understand",
+    "univeristy": "university",
+    "universty": "university",
+    "usaly": "usually",
+    "usally": "usually",
+    "vaction": "vacation",
+    "vegetabel": "vegetable",
+    "vido": "video",
+    "vidoe": "video",
+    "warter": "water",
+    "watr": "water",
+    "wondr": "wonder",
+    "wrld": "world",
+    "writting": "writing",
+    "wrting": "writing",
+    "yestarday": "yesterday",
+    "yestrday": "yesterday",
+}
+
+
+class SpellCorrector:
+    """Fast, offline Norvig-style spell corrector using bundled + library vocabulary,
+    English suffix/stem recognition, QWERTY neighbor scoring, and local ignored words."""
+
+    _ALPHABET = "abcdefghijklmnopqrstuvwxyz"
+    _TOKEN_RE = re.compile(r"([A-Za-z0-9_./'\-]+)")
+    _PURE_ALPHA_RE = re.compile(r"^[A-Za-z]+$")
+    _QWERTY_NEIGHBORS: dict[str, str] = {
+        "a": "qwsz", "b": "vghn", "c": "xdfv", "d": "erfcxs", "e": "wsdr",
+        "f": "rtgvcd", "g": "tyhbvf", "h": "yujnbg", "i": "ujko", "j": "uikmnh",
+        "k": "ijolm", "l": "okp", "m": "njk", "n": "bhjm", "o": "iklp",
+        "p": "ol", "q": "wa", "r": "edft", "s": "wedxza", "t": "rfgy",
+        "u": "yhji", "v": "cfgb", "w": "qase", "x": "zsdc", "y": "tghu",
+        "z": "asx",
+    }
+
+    def __init__(self, wordlist_path: Path, ignored_path: Path | None = None) -> None:
+        self._base_words: dict[str, int] = {}
+        self._words: dict[str, int] = {}
+        self._ignored_path = ignored_path
+        self._ignored_words: set[str] = set()
+        self._load_base(wordlist_path)
+        self._load_ignored()
+
+    def _load_ignored(self) -> None:
+        if not self._ignored_path or not self._ignored_path.is_file():
+            return
+        try:
+            data = json.loads(self._ignored_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return
+        if isinstance(data, list):
+            self._ignored_words = {
+                str(w).strip().lower() for w in data if isinstance(w, str) and w.strip().isalpha()
+            }
+
+    def add_ignored_words(self, words: list[str]) -> list[str]:
+        added: list[str] = []
+        for raw in words:
+            if not isinstance(raw, str):
+                continue
+            w = raw.strip().lower()
+            if not w or not w.isalpha() or len(w) > 64:
+                continue
+            if w not in self._ignored_words:
+                self._ignored_words.add(w)
+                added.append(w)
+        if added and self._ignored_path is not None:
+            # Cap stored list so it stays tiny
+            items = sorted(self._ignored_words)[-5000:]
+            self._ignored_words = set(items)
+            self._ignored_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(items, indent=2)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".autocorrect_ignored.", suffix=".tmp", dir=str(self._ignored_path.parent)
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                os.replace(tmp_name, self._ignored_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+        return added
+
+    def _load_base(self, path: Path) -> None:
+        if not path.is_file():
+            return
+        try:
+            lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            return
+        total = max(len(lines), 1)
+        for idx, raw in enumerate(lines):
+            w = raw.strip().lower()
+            if not w or not w.isalpha():
+                continue
+            # Higher score for words appearing earlier in the frequency list
+            score = max(1, total - idx)
+            if score > self._base_words.get(w, 0):
+                self._base_words[w] = score
+        # Ensure all common typo targets exist with high weight
+        for target in COMMON_TYPOS.values():
+            t = target.lower()
+            if t.isalpha():
+                self._base_words[t] = max(self._base_words.get(t, 0), total // 2)
+        self._words = dict(self._base_words)
+
+    def register_terms(self, terms: list[str]) -> None:
+        merged = dict(self._base_words)
+        boost = max(merged.values(), default=1000) // 3
+        for term in terms:
+            for tok in re.findall(r"[A-Za-z]{3,}", term or ""):
+                low = tok.lower()
+                if low not in merged:
+                    merged[low] = max(100, boost)
+                else:
+                    merged[low] = max(merged[low], boost)
+        self._words = merged
+
+    def _is_known_word(self, low: str) -> bool:
+        if low in self._words:
+            return True
+        if len(low) < 4:
+            return False
+        # Plurals and 3rd-person singular
+        if low.endswith("ies") and len(low) >= 5 and (low[:-3] + "y") in self._words:
+            return True
+        if low.endswith("ied") and len(low) >= 5 and (low[:-3] + "y") in self._words:
+            return True
+        if low.endswith("es") and len(low) >= 5 and low[:-2] in self._words:
+            return True
+        if low.endswith("s") and not low.endswith("ss") and low[:-1] in self._words:
+            return True
+        # Verb & adjective inflections: -ing, -ed, -er, -est, -ly, -ness, -ment
+        for suffix in ("ing", "ed", "er", "est"):
+            if low.endswith(suffix) and len(low) > len(suffix) + 2:
+                stem = low[: -len(suffix)]
+                if stem in self._words or (stem + "e") in self._words:
+                    return True
+                # Doubled consonant: running -> run, stopped -> stop, bigger -> big
+                if len(stem) >= 4 and stem[-1] == stem[-2] and stem[:-1] in self._words:
+                    return True
+                # -ier / -iest: happier -> happy, happiest -> happy
+                if suffix in ("er", "est") and stem.endswith("i") and (stem[:-1] + "y") in self._words:
+                    return True
+        if low.endswith("ly") and len(low) >= 5:
+            stem = low[:-2]
+            if stem in self._words or (stem + "e") in self._words:
+                return True
+            if stem.endswith("i") and (stem[:-1] + "y") in self._words:
+                return True
+        if low.endswith("ness") and len(low) >= 7:
+            stem = low[:-4]
+            if stem in self._words or (stem.endswith("i") and (stem[:-1] + "y") in self._words):
+                return True
+        if low.endswith("ment") and len(low) >= 7 and low[:-4] in self._words:
+            return True
+        return False
+
+    @staticmethod
+    def _edits1(word: str) -> set[str]:
+        splits = [(word[:i], word[i:]) for i in range(len(word) + 1)]
+        deletes = [L + R[1:] for L, R in splits if R]
+        transposes = [L + R[1] + R[0] + R[2:] for L, R in splits if len(R) > 1]
+        replaces = [L + c + R[1:] for L, R in splits if R for c in SpellCorrector._ALPHABET]
+        inserts = [L + c + R for L, R in splits for c in SpellCorrector._ALPHABET]
+        return set(deletes + transposes + replaces + inserts)
+
+    @classmethod
+    def _edits1_weighted(cls, word: str) -> dict[str, float]:
+        weights: dict[str, float] = {}
+
+        def bump(cand: str, w: float) -> None:
+            if w > weights.get(cand, 0.0):
+                weights[cand] = w
+
+        splits = [(word[:i], word[i:]) for i in range(len(word) + 1)]
+        for L, R in splits:
+            if R:
+                bump(L + R[1:], 1.25)  # delete (omitted key)
+                orig_ch = R[0]
+                neighbors = cls._QWERTY_NEIGHBORS.get(orig_ch, "")
+                for c in cls._ALPHABET:
+                    if c != orig_ch:
+                        bump(L + c + R[1:], 2.0 if c in neighbors else 1.0)
+            if len(R) > 1:
+                bump(L + R[1] + R[0] + R[2:], 2.4)  # adjacent transposition
+            for c in cls._ALPHABET:
+                bump(L + c + R, 1.25)  # insert (extra key)
+        return weights
+
+    @staticmethod
+    def _match_case(original: str, corrected: str) -> str:
+        if original.isupper() and len(original) > 1:
+            return corrected.upper()
+        if original[0].isupper():
+            return corrected[:1].upper() + corrected[1:]
+        return corrected
+
+    def _suggest_word(self, word: str) -> str:
+        if not self._PURE_ALPHA_RE.match(word):
+            return word
+        low = word.lower()
+        # User explicitly chose "Don't correct again" for this word
+        if low in self._ignored_words:
+            return word
+        # Preserve ALL-CAPS acronyms like NASA, HTML, DNA, AI
+        if word.isupper() and len(word) >= 2 and low not in COMMON_TYPOS:
+            return word
+        if low in COMMON_TYPOS:
+            return self._match_case(word, COMMON_TYPOS[low])
+        if len(low) <= 2 or self._is_known_word(low):
+            return word
+
+        e1_weighted = self._edits1_weighted(low)
+        cand1 = [(c, w) for c, w in e1_weighted.items() if c in self._words]
+        if cand1:
+            best = max(cand1, key=lambda item: self._words.get(item[0], 0) * item[1])[0]
+            return self._match_case(word, best)
+
+        if 5 <= len(low) <= 16:
+            cand2: set[str] = set()
+            for e in e1_weighted:
+                for w in self._edits1(e):
+                    if w in self._words:
+                        cand2.add(w)
+            if cand2:
+                best = max(cand2, key=lambda c: self._words.get(c, 0))
+                if self._words.get(best, 0) >= 80:
+                    return self._match_case(word, best)
+
+        return word
+
+    def correct_query(self, query: str) -> dict[str, Any]:
+        original = (query or "").strip()
+        if not original:
+            return {"original": "", "corrected": "", "changed": False, "changes": []}
+
+        changes: list[dict[str, str]] = []
+        parts = self._TOKEN_RE.split(original)
+        out_parts: list[str] = []
+        for idx, part in enumerate(parts):
+            if idx % 2 == 1:
+                fixed = self._suggest_word(part)
+                if fixed != part:
+                    changes.append({"from": part, "to": fixed})
+                out_parts.append(fixed)
+            else:
+                out_parts.append(part)
+
+        corrected = "".join(out_parts)
+        return {
+            "original": original,
+            "corrected": corrected,
+            "changed": corrected.lower() != original.lower(),
+            "changes": changes,
+        }
+
+
 class DuckSearchApp:
     def __init__(self, auto_start_kiwix: bool = False) -> None:
         self.lock = threading.RLock()
@@ -463,7 +1430,9 @@ class DuckSearchApp:
         self.ensure_reads_dir()
         self.ensure_maps_dir()
         self.ensure_audio_dir()
+        self.spell_corrector = SpellCorrector(STATIC_DIR / "common_words.txt", AUTOCORRECT_IGNORED_PATH)
         self.sync_sources()
+        self._refresh_spell_vocab()
         if auto_start_kiwix:
             self._ensure_kiwix_running(force=True)
 
@@ -2974,6 +3943,533 @@ class DuckSearchApp:
 
         return {"type": "search", "raw": cleaned}
 
+    def _refresh_spell_vocab(self) -> None:
+        terms: list[str] = []
+        try:
+            for app in self.scan_html_apps():
+                terms.append(app.get("name", ""))
+                terms.append(app.get("folder", ""))
+        except Exception:
+            pass
+        try:
+            with self.lock:
+                for src in self.config.get("sources", []):
+                    terms.append(src.get("name", ""))
+                    terms.append(src.get("book_title", ""))
+        except Exception:
+            pass
+        try:
+            self.spell_corrector.register_terms(terms)
+        except Exception:
+            pass
+
+    def autocorrect(self, query: str) -> dict[str, Any]:
+        return self.spell_corrector.correct_query(query)
+
+    def ignore_autocorrect_words(self, words: list[str]) -> dict[str, Any]:
+        with self.lock:
+            added = self.spell_corrector.add_ignored_words(words)
+            total = len(self.spell_corrector._ignored_words)
+        return {"ok": True, "added": added, "ignored_count": total}
+
+    # --- Setup Advisor (specs scan, cached catalogs, live update, recommender) ---
+
+    def _load_advisor_cache(self) -> dict[str, Any]:
+        if ADVISOR_CACHE_PATH.is_file():
+            try:
+                data = json.loads(ADVISOR_CACHE_PATH.read_text(encoding="utf-8-sig"))
+                if isinstance(data, dict):
+                    ollama_list = data.get("ollama_models")
+                    kiwix_list = data.get("kiwix_archives")
+                    local_bench = data.get("local_benchmarks")
+                    if isinstance(ollama_list, list) and isinstance(kiwix_list, list):
+                        return {
+                            "last_updated": str(data.get("last_updated") or ""),
+                            "source": str(data.get("source") or "live"),
+                            "ollama_models": ollama_list if ollama_list else list(DEFAULT_OLLAMA_CATALOG),
+                            "kiwix_archives": kiwix_list if kiwix_list else list(DEFAULT_KIWIX_CATALOG),
+                            "local_benchmarks": local_bench if isinstance(local_bench, dict) else {},
+                        }
+            except Exception:
+                pass
+        return {
+            "last_updated": "",
+            "source": "starter",
+            "ollama_models": list(DEFAULT_OLLAMA_CATALOG),
+            "kiwix_archives": list(DEFAULT_KIWIX_CATALOG),
+            "local_benchmarks": {},
+        }
+
+    def _save_advisor_cache(self, cache: dict[str, Any]) -> None:
+        ADVISOR_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(cache, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".advisor_cache.", suffix=".tmp", dir=str(ADVISOR_CACHE_PATH.parent)
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+            os.replace(tmp_name, ADVISOR_CACHE_PATH)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def get_advisor_state(self) -> dict[str, Any]:
+        cache = self._load_advisor_cache()
+        local_bench = cache.get("local_benchmarks") or {}
+        return {
+            "last_updated": cache.get("last_updated", ""),
+            "source": cache.get("source", "starter"),
+            "ollama_count": len(cache.get("ollama_models", [])),
+            "kiwix_count": len(cache.get("kiwix_archives", [])),
+            "local_benchmark_count": len(local_bench),
+        }
+
+    @staticmethod
+    def _speed_tier_from_tps(tps: float) -> str:
+        if tps >= 18.0:
+            return "Fast"
+        if tps >= 7.0:
+            return "Balanced"
+        return "Slow"
+
+    def _estimate_community_benchmark(self, model: dict[str, Any], fits_vram: bool) -> dict[str, Any]:
+        """Return reference speed estimate + credibility rank when no local test exists."""
+        params_b = float(model.get("params_b") or (float(model.get("size_gb") or 3.0) * 1.5))
+        verified_live = bool(model.get("verified_live", False))
+        # Typical consumer hardware throughput approximations (quantized Q4)
+        if fits_vram:
+            est_tps = round(max(6.0, min(95.0, 140.0 / max(params_b, 1.5))), 1)
+            env_label = "GPU est."
+        else:
+            est_tps = round(max(1.5, min(35.0, 36.0 / max(params_b, 1.5))), 1)
+            env_label = "CPU/RAM est."
+        if model.get("id") in {m["id"] for m in DEFAULT_OLLAMA_CATALOG}:
+            return {
+                "source": "community",
+                "credibility_rank": 2,
+                "credibility_label": "Reference Benchmark" if not verified_live else "Verified Reference",
+                "tokens_per_sec": est_tps,
+                "env_label": env_label,
+                "speed_tier": self._speed_tier_from_tps(est_tps),
+            }
+        return {
+            "source": "spec_estimate",
+            "credibility_rank": 3,
+            "credibility_label": "Spec Estimate",
+            "tokens_per_sec": est_tps,
+            "env_label": env_label,
+            "speed_tier": self._speed_tier_from_tps(est_tps),
+        }
+
+    def benchmark_ollama_models(self, max_models: int = 5) -> dict[str, Any]:
+        """Run a fast, real-life speed test against locally installed Ollama models."""
+        base_url = (self.config.get("ollama_url") or DEFAULT_OLLAMA_URL).strip().rstrip("/")
+        models_info = self.get_ollama_models(base_url)
+        if not models_info.get("running"):
+            return {
+                "ok": False,
+                "error": models_info.get("error") or f"Could not reach Ollama at {base_url}.",
+                "results": [],
+                "state": self.get_advisor_state(),
+            }
+
+        installed = [m["name"] for m in (models_info.get("models") or []) if m.get("name")]
+        if not installed:
+            return {
+                "ok": False,
+                "error": "No Ollama models are installed yet. Pull a model first (e.g. ollama pull llama3.2:3b).",
+                "results": [],
+                "state": self.get_advisor_state(),
+            }
+
+        cache = self._load_advisor_cache()
+        local_bench = dict(cache.get("local_benchmarks") or {})
+        now_str = time.strftime("%Y-%m-%d %H:%M")
+        results: list[dict[str, Any]] = []
+        errors: list[str] = []
+        prompt = "Give one short sentence explaining what a duck is."
+
+        for model_name in installed[:max_models]:
+            payload = json.dumps(
+                {
+                    "model": model_name,
+                    "prompt": prompt,
+                    "stream": False,
+                    "think": False,
+                    "options": {"num_predict": 40, "temperature": 0.2},
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                f"{base_url}/api/generate",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=60.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                eval_count = int(data.get("eval_count") or 0)
+                eval_ns = float(data.get("eval_duration") or 0)
+                load_ns = float(data.get("load_duration") or 0)
+                total_ns = float(data.get("total_duration") or 0)
+                tps = round(eval_count / (eval_ns / 1e9), 1) if eval_count > 0 and eval_ns > 0 else 0.0
+                load_sec = round(load_ns / 1e9, 2)
+                total_sec = round(total_ns / 1e9, 2)
+                entry = {
+                    "model": model_name,
+                    "tokens_per_sec": tps,
+                    "load_sec": load_sec,
+                    "total_sec": total_sec,
+                    "speed_tier": self._speed_tier_from_tps(tps),
+                    "measured_at": now_str,
+                    "source": "local_benchmark",
+                    "credibility_rank": 1,
+                    "credibility_label": "Tested on this PC",
+                }
+                local_bench[model_name.lower()] = entry
+                results.append(entry)
+            except Exception as exc:
+                errors.append(f"{model_name}: {exc}")
+
+        if results:
+            results.sort(key=lambda r: -float(r.get("tokens_per_sec") or 0))
+            cache["local_benchmarks"] = local_bench
+            self._save_advisor_cache(cache)
+
+        return {
+            "ok": bool(results),
+            "results": results,
+            "errors": errors,
+            "state": self.get_advisor_state(),
+        }
+
+    def get_advisor_specs(self) -> dict[str, Any]:
+        kiwix_dir_raw = self.config.get("kiwix_dir") or ""
+        storage_path = resolve_dir(kiwix_dir_raw) if kiwix_dir_raw else DATA_DIR
+        return detect_system_specs(storage_path)
+
+    def _fetch_live_kiwix_catalog(self) -> list[dict[str, Any]]:
+        url = "https://library.kiwix.org/catalog/v2/entries?lang=eng&count=120"
+        req = urllib.request.Request(url, headers={"User-Agent": "OfflineMallards/1.0"})
+        with urllib.request.urlopen(req, timeout=12.0) as resp:
+            raw_xml = resp.read()
+        root = ET.fromstring(raw_xml)
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        items: list[dict[str, Any]] = []
+        for entry in root.findall("atom:entry", ns):
+            title = (entry.findtext("atom:title", default="", namespaces=ns) or "").strip()
+            summary = (entry.findtext("atom:summary", default="", namespaces=ns) or "").strip()
+            updated = (entry.findtext("atom:updated", default="", namespaces=ns) or "").strip()[:10]
+            name = (entry.findtext("{http://kiwix.org/opds/v1.0}name", default="", namespaces=ns) or "").strip()
+            category = ""
+            cat_el = entry.find("atom:category", ns)
+            if cat_el is not None:
+                category = cat_el.attrib.get("term", "")
+            # Also look at OPDS acquisition link for exact byte length + download URL
+            dl_url = ""
+            size_bytes = 0
+            for link in entry.findall("atom:link", ns):
+                rel = link.attrib.get("rel", "")
+                ltype = link.attrib.get("type", "")
+                href = link.attrib.get("href", "")
+                if "acquisition" in rel or ltype == "application/x-zim":
+                    if href:
+                        dl_url = href.replace(".meta4", "")
+                    raw_len = link.attrib.get("length", "0")
+                    try:
+                        size_bytes = int(raw_len)
+                    except ValueError:
+                        size_bytes = 0
+                    break
+            if not title or size_bytes <= 0:
+                continue
+            size_gb = round(size_bytes / (1024 ** 3), 2)
+            if size_gb < 0.05:
+                continue
+            topic, family, tier = _classify_kiwix_topic(title, name or title, category)
+            items.append(
+                {
+                    "id": name or re.sub(r"[^a-z0-9_]", "_", title.lower())[:40],
+                    "family": family,
+                    "title": title,
+                    "topic": topic,
+                    "size_gb": size_gb,
+                    "updated": updated,
+                    "summary": summary[:180],
+                    "url": dl_url or f"https://library.kiwix.org/#lang=eng&q={urllib.parse.quote(title)}",
+                    "tier": tier,
+                }
+            )
+        return items
+
+    def _fetch_live_ollama_notes(self, base_models: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+        """Refresh official Ollama library reachability and keep tagged metadata fresh."""
+        url = "https://ollama.com/library"
+        req = urllib.request.Request(url, headers={"User-Agent": "OfflineMallards/1.0"})
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            page_html = resp.read(300_000).decode("utf-8", errors="ignore")
+        known_families = set(re.findall(r'href="/library/([a-z0-9._-]+)"', page_html, flags=re.I))
+        if not known_families:
+            return base_models, False
+        refreshed = [dict(m) for m in base_models]
+        for m in refreshed:
+            fam = str(m.get("id", "")).split(":")[0].lower()
+            if fam in known_families:
+                m["verified_live"] = True
+        return refreshed, True
+
+    def update_advisor_catalog(self) -> dict[str, Any]:
+        cache = self._load_advisor_cache()
+        kiwix_items = cache.get("kiwix_archives") or list(DEFAULT_KIWIX_CATALOG)
+        ollama_items = cache.get("ollama_models") or list(DEFAULT_OLLAMA_CATALOG)
+        kiwix_ok = False
+        ollama_ok = False
+        notes: list[str] = []
+
+        try:
+            fetched_kiwix = self._fetch_live_kiwix_catalog()
+            if fetched_kiwix:
+                kiwix_items = fetched_kiwix
+                kiwix_ok = True
+        except Exception as exc:
+            notes.append(f"Kiwix live check failed ({exc}).")
+
+        try:
+            fetched_ollama, ok = self._fetch_live_ollama_notes(list(DEFAULT_OLLAMA_CATALOG))
+            if ok:
+                ollama_items = fetched_ollama
+                ollama_ok = True
+        except Exception as exc:
+            notes.append(f"Ollama live check failed ({exc}).")
+
+        if not kiwix_ok and not ollama_ok:
+            return {
+                "ok": False,
+                "error": "Could not reach Kiwix or Ollama online. Keeping saved list. " + " ".join(notes),
+                "state": self.get_advisor_state(),
+            }
+
+        now_str = time.strftime("%Y-%m-%d %H:%M")
+        new_cache = {
+            "last_updated": now_str,
+            "source": "live",
+            "ollama_models": ollama_items,
+            "kiwix_archives": kiwix_items,
+            "local_benchmarks": cache.get("local_benchmarks") or {},
+        }
+        self._save_advisor_cache(new_cache)
+        return {
+            "ok": True,
+            "kiwix_updated": kiwix_ok,
+            "ollama_updated": ollama_ok,
+            "notes": notes,
+            "state": self.get_advisor_state(),
+        }
+
+    def recommend_setup(self, payload: dict[str, Any]) -> dict[str, Any]:
+        cache = self._load_advisor_cache()
+        specs = payload.get("specs") if isinstance(payload.get("specs"), dict) else {}
+        prefs = payload.get("prefs") if isinstance(payload.get("prefs"), dict) else {}
+        kiwix_plan = payload.get("kiwix_plan") if isinstance(payload.get("kiwix_plan"), dict) else {}
+
+        ram_gb = max(1.0, float(specs.get("ram_gb") or 8.0))
+        vram_gb = max(0.0, float(specs.get("vram_gb") or 0.0))
+        budget_gb = max(0.5, float(kiwix_plan.get("budget_gb") or 20.0))
+        topics_raw = kiwix_plan.get("topics")
+        selected_topics = {
+            str(t).strip().lower() for t in (topics_raw if isinstance(topics_raw, list) else []) if str(t).strip()
+        }
+        if not selected_topics:
+            selected_topics = {"wikipedia", "simple_wiki", "books", "howto", "medical", "tech", "science", "reference"}
+
+        chat_style = str(prefs.get("chat_style") or "straightforward").lower()
+        is_coder = bool(prefs.get("is_coder", False))
+        speed = str(prefs.get("speed") or "balanced").lower()
+
+        # Effective memory headroom: if user has a dedicated GPU >= 4GB, prioritize VRAM + small RAM spill
+        effective_mem = (vram_gb * 0.9 + max(0.0, ram_gb * 0.15)) if vram_gb >= 4 else (ram_gb * 0.65)
+
+        local_benchmarks = cache.get("local_benchmarks") if isinstance(cache.get("local_benchmarks"), dict) else {}
+        ollama_candidates: list[tuple[float, dict[str, Any]]] = []
+        for m in cache.get("ollama_models", DEFAULT_OLLAMA_CATALOG):
+            size_gb = float(m.get("size_gb") or 2.0)
+            min_ram = float(m.get("min_ram_gb") or 4.0)
+            rec_vram = float(m.get("recommended_vram_gb") or 2.0)
+            tags = set(m.get("tags") or [])
+            params_b = float(m.get("params_b") or size_gb * 1.5)
+            model_id_low = str(m.get("id") or "").lower()
+            local_bench = local_benchmarks.get(model_id_low)
+
+            # Skip models that clearly exceed available memory (unless actually benchmarked on this PC)
+            fits_vram = vram_gb >= rec_vram
+            fits_ram = ram_gb >= min_ram
+            if not (fits_vram or fits_ram or local_bench):
+                continue
+
+            if local_bench:
+                bench_info = dict(local_bench)
+                cred_bonus = 20.0
+            else:
+                bench_info = self._estimate_community_benchmark(m, fits_vram)
+                cred_bonus = 8.0 if bench_info["credibility_rank"] == 2 else 0.0
+
+            score = 50.0 + cred_bonus
+            if fits_vram:
+                score += 18.0
+            if is_coder and "coding" in tags:
+                score += 32.0
+            elif not is_coder and "coding" in tags and "general" not in tags:
+                score -= 20.0
+
+            if chat_style == "long":
+                if "long" in tags:
+                    score += 18.0
+                if "reasoning" in tags:
+                    score += 8.0
+            else:
+                if "concise" in tags or "fast" in tags:
+                    score += 16.0
+
+            eff_tps = float(bench_info.get("tokens_per_sec") or 0.0)
+            if speed == "fast":
+                score += min(28.0, eff_tps * 0.9)
+                if "fast" in tags:
+                    score += 10.0
+            elif speed == "thorough":
+                score += min(30.0, params_b * 1.4)
+                if "thorough" in tags or "reasoning" in tags:
+                    score += 14.0
+            else:
+                # Balanced sweet spot around 4B–8B
+                score += max(0.0, 18.0 - abs(params_b - min(effective_mem, 9.0)) * 2.0)
+                if "balanced" in tags:
+                    score += 12.0
+
+            fit_label = "Runs on GPU (fast)" if fits_vram else "Runs on RAM / CPU"
+            reason_bits = [fit_label]
+            if is_coder and "coding" in tags:
+                reason_bits.append("tuned for coding")
+            if chat_style == "long" and "long" in tags:
+                reason_bits.append("strong for long chats")
+            elif chat_style == "straightforward" and ("concise" in tags or "fast" in tags):
+                reason_bits.append("great for quick Q&A")
+            if "reasoning" in tags and speed == "thorough":
+                reason_bits.append("deep reasoning")
+
+            enriched = dict(m)
+            enriched["fit_label"] = fit_label
+            enriched["why"] = " · ".join(reason_bits)
+            enriched["benchmark"] = bench_info
+            ollama_candidates.append((score, enriched))
+
+        ollama_candidates.sort(
+            key=lambda x: (
+                -x[0],
+                int((x[1].get("benchmark") or {}).get("credibility_rank") or 3),
+                float(x[1].get("size_gb") or 99),
+            )
+        )
+        ollama_recs = [item for _, item in ollama_candidates[:3]]
+        if not ollama_recs:
+            # Always fall back to smallest model for very low-spec devices
+            smallest = min(cache.get("ollama_models", DEFAULT_OLLAMA_CATALOG), key=lambda m: float(m.get("size_gb") or 99))
+            fallback = dict(smallest)
+            fallback["fit_label"] = "Lightest option"
+            fallback["why"] = "Best fit for limited RAM"
+            fallback["benchmark"] = self._estimate_community_benchmark(smallest, False)
+            ollama_recs = [fallback]
+
+        suggested_thinking = chat_style == "long" or speed == "thorough"
+        suggested_ai_settings = {
+            "thinking_default": suggested_thinking,
+            "tip": (
+                "Keep Thinking ON for deeper multi-step answers and longer conversations."
+                if suggested_thinking
+                else "Turn Thinking OFF for faster, more direct answers to straightforward questions."
+            ),
+        }
+
+        # Kiwix "Best fit for N GB" planner
+        # Priority order leans toward user checkboxes + coder preference
+        topic_priority = {
+            "wikipedia": 100,
+            "simple_wiki": 82,
+            "books": 88,
+            "howto": 84,
+            "medical": 86,
+            "tech": 95 if is_coder else 72,
+            "science": 80,
+            "reference": 70,
+        }
+        pool = [
+            dict(z) for z in cache.get("kiwix_archives", DEFAULT_KIWIX_CATALOG)
+            if str(z.get("topic") or "reference") in selected_topics
+        ]
+        # Group by family so we pick at most one tier of Wikipedia / Simple Wiki etc.
+        by_family: dict[str, list[dict[str, Any]]] = {}
+        for z in pool:
+            fam = str(z.get("family") or z.get("id") or z.get("title"))
+            by_family.setdefault(fam, []).append(z)
+
+        # Pick best fitting tier per family (e.g. don't suggest 109 GB Wikipedia if budget is 20 GB)
+        # Allow a single family to use up to ~65% of budget if multiple topics are selected
+        multi_topic = len(selected_topics) >= 3
+        max_single_share = budget_gb * 0.65 if multi_topic else budget_gb
+        chosen_candidates: list[tuple[float, dict[str, Any]]] = []
+        skipped_too_large: list[dict[str, Any]] = []
+
+        for fam, variants in by_family.items():
+            variants.sort(key=lambda x: (int(x.get("tier") or 1), float(x.get("size_gb") or 0)))
+            fitting = [v for v in variants if float(v.get("size_gb") or 0) <= max_single_share]
+            if not fitting:
+                # If nothing fits under the share cap, check if smallest fits full budget
+                fitting = [v for v in variants if float(v.get("size_gb") or 0) <= budget_gb]
+            if fitting:
+                best_var = fitting[-1]
+                prio = topic_priority.get(str(best_var.get("topic") or "reference"), 60)
+                chosen_candidates.append((prio + int(best_var.get("tier") or 1), best_var))
+            else:
+                skipped_too_large.append(variants[0])
+
+        chosen_candidates.sort(key=lambda x: (-x[0], float(x[1].get("size_gb") or 0)))
+        bundle: list[dict[str, Any]] = []
+        used_gb = 0.0
+        for _, item in chosen_candidates:
+            sz = float(item.get("size_gb") or 0)
+            if used_gb + sz <= budget_gb + 1e-6:
+                bundle.append(item)
+                used_gb += sz
+            else:
+                # If this was a high-tier variant, try stepping down to a smaller variant of the same family
+                fam = str(item.get("family") or "")
+                smaller = [
+                    v for v in by_family.get(fam, [])
+                    if float(v.get("size_gb") or 0) + used_gb <= budget_gb + 1e-6
+                ]
+                if smaller:
+                    smaller.sort(key=lambda x: float(x.get("size_gb") or 0))
+                    pick = smaller[-1]
+                    bundle.append(pick)
+                    used_gb += float(pick.get("size_gb") or 0)
+                else:
+                    skipped_too_large.append(item)
+
+        used_gb = round(used_gb, 2)
+        return {
+            "ollama_recommendations": ollama_recs,
+            "suggested_ai_settings": suggested_ai_settings,
+            "kiwix_bundle": bundle,
+            "kiwix_skipped": skipped_too_large[:5],
+            "budget_gb": round(budget_gb, 2),
+            "used_gb": used_gb,
+            "remaining_gb": round(max(0.0, budget_gb - used_gb), 2),
+            "cache_state": self.get_advisor_state(),
+        }
+
     def search(self, query: str) -> dict[str, Any]:
         t0 = time.perf_counter()
         query = query.strip()
@@ -3639,6 +5135,17 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             APP.ensure_kiwix_synced_async()
             self._send_json(APP.get_public_state())
             return
+        if path == "/api/advisor/state":
+            self._send_json(APP.get_advisor_state())
+            return
+        if path == "/api/advisor/specs":
+            self._send_json(APP.get_advisor_specs())
+            return
+        if path == "/api/autocorrect":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = qs.get("q", [""])[0]
+            self._send_json(APP.autocorrect(q))
+            return
         if path == "/api/search":
             qs = urllib.parse.parse_qs(parsed.query)
             q = qs.get("q", [""])[0]
@@ -3719,8 +5226,60 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path in ("/api/config", "/api/wallpaper", "/api/ai/chat", "/api/pick-folder", "/api/maps/pins") and self._is_blocked_html_referer():
+        if parsed.path in ("/api/config", "/api/wallpaper", "/api/ai/chat", "/api/pick-folder", "/api/maps/pins", "/api/autocorrect/ignore", "/api/advisor/update", "/api/advisor/recommend", "/api/advisor/benchmark") and self._is_blocked_html_referer():
             self._send_json({"error": "Forbidden from this origin."}, status=403)
+            return
+
+        if parsed.path == "/api/advisor/benchmark":
+            try:
+                self._send_json(APP.benchmark_ollama_models())
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"Benchmark failed: {exc}"}, status=500)
+            return
+
+        if parsed.path == "/api/advisor/update":
+            self._send_json(APP.update_advisor_catalog())
+            return
+
+        if parsed.path == "/api/advisor/recommend":
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "Invalid JSON"}, status=400)
+                return
+            if not isinstance(payload, dict):
+                self._send_json({"error": "JSON body must be an object"}, status=400)
+                return
+            try:
+                self._send_json(APP.recommend_setup(payload))
+            except Exception as exc:
+                self._send_json({"error": f"Could not generate recommendations: {exc}"}, status=500)
+            return
+
+        if parsed.path == "/api/autocorrect/ignore":
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "Invalid JSON"}, status=400)
+                return
+            words = payload.get("words") if isinstance(payload, dict) else None
+            if not isinstance(words, list):
+                self._send_json({"error": "'words' must be a list of strings"}, status=400)
+                return
+            try:
+                res = APP.ignore_autocorrect_words(words)
+            except Exception as exc:
+                self._send_json({"error": f"Could not save ignored words: {exc}"}, status=500)
+                return
+            self._send_json(res)
             return
 
         if parsed.path == "/api/config":
