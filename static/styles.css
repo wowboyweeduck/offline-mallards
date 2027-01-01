@@ -2415,6 +2415,7 @@ html[data-theme="dark"] .ollama-status-badge.err {
     grid-template-columns: 70px minmax(0, 1fr) auto;
   }
   .dt-adv-browse {
+    grid-row: 2;
     grid-column: 1 / -1;
     justify-self: start;
   }

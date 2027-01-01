@@ -109,6 +109,8 @@ def find_kiwix_serve() -> str | None:
         EXE_DIR,
         RESOURCE_DIR / "bin",
         RESOURCE_DIR,
+        EXE_DIR / "packaging" / "vendor" / "kiwix",
+        RESOURCE_DIR / "packaging" / "vendor" / "kiwix",
     ]
     for d in search_dirs:
         for name in names:
@@ -2899,6 +2901,7 @@ class DuckSearchApp:
             self.config["sources"] = new_sources
             if save and changed:
                 self._save_config()
+        self._refresh_spell_vocab()
 
     def ensure_kiwix_synced_async(self) -> None:
         """If enabled ZIMs changed (e.g. newly dropped files), restart kiwix-serve in background."""
@@ -2916,7 +2919,7 @@ class DuckSearchApp:
                 kport = int(self.config.get("kiwix_port", 8081))
             except (TypeError, ValueError):
                 kport = 8081
-            desired_key = (kport, tuple(enabled_zims))
+            desired_key = (kport, tuple(sorted(enabled_zims)))
             if desired_key == self.kiwix_running_key and (
                 not enabled_zims or (self.kiwix_proc and self.kiwix_proc.poll() is None)
             ):
@@ -2982,7 +2985,7 @@ class DuckSearchApp:
                 kport_int = int(self.config.get("kiwix_port", 8081))
             except (TypeError, ValueError):
                 kport_int = 8081
-            key = (kport_int, tuple(enabled_zims))
+            key = (kport_int, tuple(sorted(enabled_zims)))
             if not force and key == self.kiwix_running_key and self.kiwix_proc and self.kiwix_proc.poll() is None:
                 return
 
@@ -3132,6 +3135,7 @@ class DuckSearchApp:
                     "url": f"http://127.0.0.1:{self.config.get('kiwix_port', 8081)}/content/{urllib.parse.quote(content_id)}/",
                 }
         self.kiwix_books = books
+        self._refresh_spell_vocab()
 
     def _maybe_refresh_kiwix_catalog(self) -> None:
         """If kiwix-serve is running but catalog wasn't ready yet, retry once."""
@@ -3990,9 +3994,11 @@ class DuckSearchApp:
         return {"type": "search", "raw": cleaned}
 
     def _refresh_spell_vocab(self) -> None:
+        if not hasattr(self, "spell_corrector"):
+            return
         terms: list[str] = []
         try:
-            for app in self.scan_html_apps():
+            for app in self.discover_html_apps():
                 terms.append(app.get("name", ""))
                 terms.append(app.get("folder", ""))
         except Exception:
@@ -4002,6 +4008,8 @@ class DuckSearchApp:
                 for src in self.config.get("sources", []):
                     terms.append(src.get("name", ""))
                     terms.append(src.get("book_title", ""))
+                for book in self.kiwix_books.values():
+                    terms.append(book.get("title", ""))
         except Exception:
             pass
         try:

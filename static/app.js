@@ -108,8 +108,11 @@
   }
 
   function syncSearchPlaceholders() {
-    if (aiModeActive) return;
     const exts = getShortcutExts();
+    if (viewerUrlInput) {
+      viewerUrlInput.placeholder = `Search or enter duck_soccer.${exts.html} / duck.${exts.wiki}...`;
+    }
+    if (aiModeActive) return;
     homeSearchInput.placeholder = `Search or try duck_soccer.${exts.html} or duck.${exts.wiki}...`;
     headerSearchInput.placeholder = `Search or type duck_soccer.${exts.html} / duck.${exts.wiki}...`;
   }
@@ -714,7 +717,14 @@
       opt.textContent = `${z.book_title || z.name} (${val})${z.enabled ? "" : " — disabled"}`;
       ollamaSearchZimSelect.appendChild(opt);
     });
-    ollamaSearchZimSelect.value = selectedZim || "";
+    const wanted = selectedZim || "";
+    if (wanted && !zims.some((z) => (z.filename || z.id) === wanted)) {
+      const savedOpt = document.createElement("option");
+      savedOpt.value = wanted;
+      savedOpt.textContent = `${wanted} (saved)`;
+      ollamaSearchZimSelect.appendChild(savedOpt);
+    }
+    ollamaSearchZimSelect.value = wanted;
   }
 
   function splitThinkTags(raw) {
@@ -1975,7 +1985,9 @@
       // Refresh current view without re-sending AI prompts
       const params = new URLSearchParams(window.location.search);
       if (currentView === "results" || currentView === "wikiPicker") {
-        if (params.get("q")) runNonAiSearch(params.get("q"), false);
+        if (params.get("q")) {
+          runNonAiSearch(params.get("q"), false, { skipAutocorrect: params.get("no_correct") === "1" });
+        }
       } else if (currentView === "browse") {
         openBrowse(false);
       }
@@ -2315,6 +2327,8 @@
     if (e.key === "Escape") {
       if (!wallpaperPopover.classList.contains("hidden")) {
         wallpaperPopover.classList.add("hidden");
+      } else if (advisorModal && !advisorModal.classList.contains("hidden")) {
+        closeAdvisorModal();
       } else if (!settingsModal.classList.contains("hidden")) {
         closeSettings();
       } else if (!viewerOverlay.classList.contains("hidden")) {
@@ -2393,11 +2407,15 @@
     e.preventDefault();
     const next = viewerUrlInput.value.trim();
     if (!next) return;
-    if (next.startsWith("http://") || next.startsWith("https://") || (next.startsWith("/") && !next.startsWith("//"))) {
+    if (isUrlShortcut(next)) {
+      closeViewer(false);
+      runShortcut(next);
+    } else if (next.startsWith("http://") || next.startsWith("https://") || (next.startsWith("/") && !next.startsWith("//"))) {
       openInViewer(next, next);
     } else {
       closeViewer(false);
-      runSearch(next);
+      setAiModeActive(false);
+      runNonAiSearch(next);
     }
   });
 
