@@ -4795,14 +4795,18 @@
               <canvas id="calcGraphCanvas" class="calc-graph-canvas" width="560" height="260"></canvas>
             ` : `
               <div class="calc-display">
-                <input id="calcExprInput" type="text" class="calc-expr-input" value="${escapeHtml(expr)}" placeholder="Type math like (12 + 8) * 3" />
+                <input id="calcExprInput" type="text" class="calc-expr-input" value="${escapeHtml(expr)}" placeholder="Click here to type math, e.g. (12 + 8) * 3" />
                 <div id="calcResultOut" class="calc-result-out">${escapeHtml(resultText)}</div>
               </div>
-              ${sciButtons.length ? `<div class="calc-sci-grid">${sciButtons.map((b) => `<button type="button" class="secondary-btn calc-key" data-k="${escapeHtml(b)}">${escapeHtml(b.replace("(", ""))}</button>`).join("")}</div>` : ""}
+              ${sciButtons.length ? `<div class="calc-sci-grid">${sciButtons.map((b) => `<button type="button" class="secondary-btn calc-key" data-k="${escapeHtml(b)}">${escapeHtml(b === "(" ? "(" : b.replace("(", ""))}</button>`).join("")}</div>` : ""}
               <div class="calc-grid">
                 ${baseButtons.map((b) => `<button type="button" class="${b === "=" ? "primary-btn" : "secondary-btn"} calc-key" data-k="${escapeHtml(b)}">${escapeHtml(b)}</button>`).join("")}
-                <button type="button" id="calcBackBtn" class="secondary-btn">⌫</button>
-                <button type="button" id="calcClearBtn" class="secondary-btn">C</button>
+                ${calcMode === "simple" ? `
+                  <button type="button" class="secondary-btn calc-key" data-k="(">(</button>
+                  <button type="button" class="secondary-btn calc-key" data-k=")">)</button>
+                ` : ""}
+                <button type="button" id="calcBackBtn" class="secondary-btn${calcMode === "scientific" ? " calc-span-2" : ""}">⌫</button>
+                <button type="button" id="calcClearBtn" class="secondary-btn${calcMode === "scientific" ? " calc-span-2" : ""}">C</button>
               </div>
             `}
             ${renderToolsFooterHtml("calc")}

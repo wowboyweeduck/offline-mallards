@@ -2905,13 +2905,26 @@ html[data-theme="dark"] .tool-mode-tab.active {
 
 .calc-expr-input {
   width: 100%;
-  border: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
   outline: none;
-  background: transparent;
-  color: var(--text-muted);
+  background: var(--surface-2);
+  color: var(--text);
   font-family: inherit;
   font-size: 0.92rem;
+  padding: 8px 10px;
   text-align: right;
+  cursor: text;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.calc-expr-input::placeholder {
+  color: var(--text-muted);
+}
+
+.calc-expr-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .calc-result-out {
@@ -2919,7 +2932,7 @@ html[data-theme="dark"] .tool-mode-tab.active {
   font-weight: 700;
   text-align: right;
   font-variant-numeric: tabular-nums;
-  margin-top: 4px;
+  margin-top: 6px;
 }
 
 .calc-sci-grid {
@@ -2933,6 +2946,10 @@ html[data-theme="dark"] .tool-mode-tab.active {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
+}
+
+.calc-span-2 {
+  grid-column: span 2;
 }
 
 .calc-graph-controls {
