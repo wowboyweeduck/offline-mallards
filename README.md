@@ -11,7 +11,7 @@ This app is still in active development! I have checked for bugs and fixed most 
 
 ## Why I Built This
 
-I once used kiwix and LOVED it and realized it looked like a search engine. So one day while looking at kiwix i realized what if i made something that acted like a real search engine but was offline. So with gemini to accelerate development i made offline mallards a search engine that lets you put custom domains so you can look up (website).com or (website).(your domain name) and then i realized i can put so much stuff into this for people that might be going somewhere offline or making a doomsday pc so i added integration with kiwix and ollama and added a video player, audio player and a book viewer.
+I once used kiwix and LOVED it and realized it looked like a search engine. So one day while looking at kiwix i realized what if i made something that acted like a real search engine but was offline. So with gemini to accelerate development i made offline mallards a search engine that lets you put custom domains so you can look up (website).com or (website).(your domain name) and then i realized i can put so much stuff into this for people that might be going somewhere offline or making a doomsday pc so i added integration with kiwix and ollama and added a video player, audio player and a book viewer and WAY more!
 
 
 ## Features
