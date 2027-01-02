@@ -9,6 +9,14 @@
   <script defer src="/static/katex/katex.min.js"></script>
 </head>
 <body>
+  <!-- Browser-style Tab Bar -->
+  <div id="tabBar" class="tab-bar hidden" role="tablist" aria-label="Open tabs">
+    <div id="tabList" class="tab-list"></div>
+    <button type="button" id="newTabBtn" class="tab-new-btn" title="New Tab" aria-label="New Tab">+</button>
+  </div>
+  <div id="bookmarksBar" class="bookmarks-bar hidden" aria-label="Bookmarks"></div>
+  <div id="tabFramesHost" class="tab-frames-host hidden"></div>
+
   <!-- Top Bar (always visible) -->
   <header id="topbar" class="topbar">
     <div class="topbar-left">
@@ -28,33 +36,108 @@
             <line x1="16.65" y1="16.65" x2="21" y2="21"></line>
           </svg>
         </button>
+        <div id="headerHistoryDropdown" class="search-history-dropdown hidden" role="listbox" aria-label="Recent searches"></div>
       </form>
     </div>
     <div class="topbar-right">
-      <a href="/ducktube" id="ducktubeNavBtn" class="ghost-btn" title="Open DuckTube offline videos" style="text-decoration:none;">
-        ▶ DuckTube
-      </a>
-      <a href="/littlereads" id="littlereadsNavBtn" class="ghost-btn" title="Open Little Reads offline reader" style="text-decoration:none;">
-        📖 Little Reads
-      </a>
-      <a href="/maps" id="duckmapsNavBtn" class="ghost-btn" title="Open DuckMaps offline maps" style="text-decoration:none;">
-        🗺️ DuckMaps
-      </a>
-      <a href="/duckaudios" id="duckaudiosNavBtn" class="ghost-btn" title="Open DuckAudios offline audio player" style="text-decoration:none;">
-        🎵 DuckAudios
-      </a>
-      <button id="browseBtn" class="ghost-btn" title="Browse HTML apps and Kiwix files">
-        Browse
-      </button>
-      <button id="themeQuickBtn" class="icon-btn" title="Toggle light / dark mode" aria-label="Toggle theme">
-        <span id="themeQuickIcon">🌙</span>
-      </button>
-      <button id="settingsBtn" class="icon-btn" title="Settings" aria-label="Settings">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="3"></circle>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-        </svg>
-      </button>
+      <button type="button" id="profileCornerBtn" class="profile-corner-btn" title="Profile &amp; Sign in">Sign in</button>
+      <div id="topMenuWrap" class="top-menu-wrap">
+        <button id="topMenuBtn" class="icon-btn top-menu-btn" title="Menu" aria-label="Open menu" aria-expanded="false" aria-haspopup="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="4" y1="6" x2="20" y2="6"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="18" x2="20" y2="18"></line>
+          </svg>
+        </button>
+
+        <div id="topMenuPopover" class="top-menu-popover hidden" role="menu" aria-label="Offline Mallards Menu">
+          <div class="top-menu-section-header">
+            <span class="top-menu-section-icon" aria-hidden="true">🧩</span>
+            <span>Built-in Apps</span>
+          </div>
+          <div class="top-menu-apps-grid">
+            <a href="/ducktube" id="ducktubeNavBtn" class="top-menu-app-tile" title="Open DuckTube offline videos">
+              <span class="top-menu-app-icon">🎬</span>
+              <span class="top-menu-app-label">DuckTube</span>
+            </a>
+            <a href="/littlereads" id="littlereadsNavBtn" class="top-menu-app-tile" title="Open Little Reads offline reader">
+              <span class="top-menu-app-icon">📖</span>
+              <span class="top-menu-app-label">Little Reads</span>
+            </a>
+            <a href="/maps" id="duckmapsNavBtn" class="top-menu-app-tile" title="Open DuckMaps offline maps">
+              <span class="top-menu-app-icon">🗺️</span>
+              <span class="top-menu-app-label">DuckMaps</span>
+            </a>
+            <a href="/duckaudios" id="duckaudiosNavBtn" class="top-menu-app-tile" title="Open DuckAudios offline audio player">
+              <span class="top-menu-app-icon">🎵</span>
+              <span class="top-menu-app-label">DuckAudios</span>
+            </a>
+            <button type="button" id="duckmailNavBtn" class="top-menu-app-tile" title="Open DuckMail offline inbox">
+              <span class="top-menu-app-icon">✉️</span>
+              <span class="top-menu-app-label">DuckMail</span>
+            </button>
+            <button type="button" id="browseBtn" class="top-menu-app-tile" title="Browse HTML apps and Kiwix files">
+              <span class="top-menu-app-icon">📂</span>
+              <span class="top-menu-app-label">Browse</span>
+            </button>
+          </div>
+
+          <div class="top-menu-divider"></div>
+
+          <div class="top-menu-actions">
+            <button type="button" id="settingsBtn" class="top-menu-action-btn" title="Settings" aria-label="Settings">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              </svg>
+              <span>Settings</span>
+            </button>
+            <button type="button" id="themeQuickBtn" class="top-menu-action-btn" title="Toggle light / dark mode" aria-label="Toggle theme">
+              <span id="themeQuickIcon">🌙</span>
+              <span>Theme</span>
+            </button>
+            <button type="button" id="rescanLibBtn" class="top-menu-action-btn" title="Rescan local files and Kiwix archives">
+              <span aria-hidden="true">🔄</span>
+              <span>Rescan</span>
+            </button>
+            <button type="button" id="shortcutsHelpBtn" class="top-menu-action-btn" title="View URL shortcuts & search tips">
+              <span aria-hidden="true">❓</span>
+              <span>Shortcuts</span>
+            </button>
+          </div>
+
+          <button type="button" id="topMenuMoreBtn" class="top-menu-more-btn" aria-expanded="false">
+            <span>⋯ More</span>
+            <span id="topMenuMoreArrow" class="top-menu-more-arrow">▾</span>
+          </button>
+
+          <div id="topMenuMorePanel" class="top-menu-more-panel hidden">
+            <div class="top-menu-more-grid">
+              <button type="button" id="moreLuckyBtn" class="top-menu-more-item" title="Open a random app, video, book, or track">
+                <span>🎲</span><span>I'm Feeling Duck-y</span>
+              </button>
+              <button type="button" id="morePapersBtn" class="top-menu-more-item" title="Casual offline note writer">
+                <span>📝</span><span>Duckie Papers</span>
+              </button>
+              <button type="button" id="moreTimerBtn" class="top-menu-more-item" title="Offline Timer &amp; Stopwatch">
+                <span>⏱️</span><span>Timer &amp; Stopwatch</span>
+              </button>
+              <button type="button" id="moreCalcBtn" class="top-menu-more-item" title="Simple, Scientific &amp; Graphing Calculator">
+                <span>🧮</span><span>Calculator</span>
+              </button>
+              <button type="button" id="moreRandomBtn" class="top-menu-more-item" title="Pick a random number between two numbers">
+                <span>🎯</span><span>Random Number</span>
+              </button>
+              <button type="button" id="moreStorageBtn" class="top-menu-more-item" title="Disk space used per library">
+                <span>💾</span><span>Storage</span>
+              </button>
+              <button type="button" id="moreLibreOfficeBtn" class="top-menu-more-item" title="Launch LibreOffice (if installed)">
+                <span>📄</span><span>LibreOffice</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -81,14 +164,11 @@
             <span class="ai-spark">✨</span>
             <span>AI Mode</span>
           </button>
+          <div id="homeHistoryDropdown" class="search-history-dropdown hidden" role="listbox" aria-label="Recent searches"></div>
         </form>
         <div class="hero-actions">
           <button id="homeSubmitBtn" class="primary-btn">Offline Mallards</button>
           <button id="homeBrowseBtn" class="secondary-btn">Browse HTML &amp; Kiwix</button>
-          <a href="/ducktube" class="secondary-btn" style="text-decoration:none;">▶ DuckTube</a>
-          <a href="/littlereads" class="secondary-btn" style="text-decoration:none;">📖 Little Reads</a>
-          <a href="/maps" class="secondary-btn" style="text-decoration:none;">🗺️ DuckMaps</a>
-          <a href="/duckaudios" class="secondary-btn" style="text-decoration:none;">🎵 DuckAudios</a>
         </div>
         <p id="statusLine" class="status-line"></p>
       </div>
@@ -138,6 +218,8 @@
         <div id="resultsLoaderHost" class="results-loader-host hidden"></div>
         <div id="resultsContent" class="results-content">
           <div id="resultsMeta" class="results-meta"></div>
+          <div id="translatorCardHost" class="translator-card-host hidden"></div>
+          <div id="toolCardHost" class="tool-card-host hidden"></div>
           <div id="resultsList" class="results-list"></div>
         </div>
       </div>
@@ -370,12 +452,65 @@
 
         <div class="setting-divider"></div>
 
+        <div class="setting-row">
+          <div class="ext-header-row">
+            <div>
+              <label>Search History</label>
+              <p class="setting-help">Off by default. Choose <strong>RAM Only</strong> to avoid SSD wear (clears when app closes) or <strong>Save to SSD</strong> for a set number of days.</p>
+            </div>
+            <button type="button" id="clearHistoryBtn" class="secondary-btn ext-reset-btn">Clear History</button>
+          </div>
+          <div class="theme-segmented" role="tablist" aria-label="Search history storage mode">
+            <button type="button" class="seg-btn history-mode-btn active" data-history-mode="off" role="tab">Off</button>
+            <button type="button" class="seg-btn history-mode-btn" data-history-mode="ram" role="tab">RAM Only</button>
+            <button type="button" class="seg-btn history-mode-btn" data-history-mode="disk" role="tab">Save to SSD</button>
+          </div>
+          <div id="historyDaysWrap" class="history-days-wrap hidden">
+            <label for="historyDaysInput">Keep SSD history for (days)</label>
+            <input id="historyDaysInput" type="number" min="1" max="3650" value="7" class="text-input history-days-input" />
+          </div>
+        </div>
+
+        <div class="setting-divider"></div>
+
         <div class="setting-row inline-row">
           <div>
             <label>Setup Advisor (AI &amp; Kiwix)</label>
             <p class="setting-help">Get recommended Ollama models and a best-fit Kiwix bundle for your PC specs and storage budget.</p>
           </div>
           <button type="button" id="openAdvisorBtn" class="secondary-btn">✨ Open Advisor</button>
+        </div>
+
+        <div class="setting-divider"></div>
+
+        <div class="setting-row inline-row">
+          <div>
+            <label for="translatorEnabledToggle">Offline Translator</label>
+            <p class="setting-help">Search <code>translate</code> or <code>translate hello to spanish</code> for an inline offline translator. Uses Wi-Fi once to download language packs (zero <code>pip</code> packages).</p>
+          </div>
+          <label class="switch-toggle">
+            <input id="translatorEnabledToggle" type="checkbox" />
+            <span class="switch-slider"></span>
+          </label>
+        </div>
+
+        <div id="translatorSettingsFields" class="ollama-settings-fields">
+          <div class="setting-row">
+            <label for="translatorDirInput">Translator Folder Path</label>
+            <div class="path-input-row">
+              <input id="translatorDirInput" type="text" class="text-input" placeholder="./translator" />
+              <button type="button" class="secondary-btn browse-folder-btn" data-target="translatorDirInput" data-title="Choose Translator Folder">Browse…</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="ollama-url-header">
+              <label>Language Packs</label>
+              <span id="translatorStorageBadge" class="ollama-status-badge">0 B used</span>
+            </div>
+            <p class="setting-help">Requires Wi-Fi to download. Once downloaded, translations run 100% offline in your browser.</p>
+            <div id="translatorPacksList" class="translator-packs-list"></div>
+          </div>
         </div>
 
         <div class="setting-divider"></div>
@@ -586,12 +721,65 @@
       <form id="viewerUrlForm" class="viewer-url-form" autocomplete="off">
         <input id="viewerUrlInput" type="text" placeholder="Search or enter duck_soccer.com / duck.wiki..." />
       </form>
-      <a id="viewerExternalBtn" class="viewer-btn" href="#" target="_blank" rel="noopener" title="Open in full tab">↗</a>
+      <button id="viewerBookmarkBtn" class="viewer-btn viewer-bookmark-btn" title="Bookmark this page" aria-label="Bookmark this page">☆</button>
+      <button id="viewerNewTabBtn" class="viewer-btn" title="Open in new Offline Mallards tab">⧉</button>
+      <a id="viewerExternalBtn" class="viewer-btn" href="#" target="_blank" rel="noopener" title="Open in full browser tab">↗</a>
       <button id="viewerCloseBtn" class="viewer-btn" title="Exit website">✕</button>
     </div>
     <iframe id="viewerFrame" class="viewer-frame" src="about:blank" title="Offline Mallards Viewer"></iframe>
   </div>
 
+  <!-- Bookmark Right-Click Context Menu -->
+  <div id="bookmarkContextMenu" class="bookmark-ctx-menu hidden" role="menu" aria-label="Bookmark actions"></div>
+
+  <!-- Utility Modal (Duckie Papers, Shortcuts, Storage, LibreOffice) -->
+  <div id="utilityModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="utilityModalTitle">
+    <div class="modal-card utility-modal-card">
+      <div class="modal-header">
+        <h2 id="utilityModalTitle">Utility</h2>
+        <button id="closeUtilityModalBtn" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div id="utilityModalBody" class="modal-body"></div>
+      <div class="modal-footer">
+        <button type="button" id="utilityModalDoneBtn" class="primary-btn">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Profile & Account Modal -->
+  <div id="profileModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
+    <div class="modal-card profile-modal-card">
+      <div class="modal-header">
+        <h2 id="profileModalTitle">Account &amp; Profiles</h2>
+        <button type="button" id="closeProfileModalBtn" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div id="profileModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Profile Unlock Modal -->
+  <div id="unlockModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="unlockModalTitle">
+    <div class="modal-card unlock-modal-card">
+      <div class="modal-header">
+        <h2 id="unlockModalTitle">Unlock Profile</h2>
+        <button type="button" id="unlockUseGuestBtn" class="secondary-btn small-btn">Continue as Guest</button>
+      </div>
+      <div id="unlockModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- DuckMail Modal -->
+  <div id="duckmailModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="duckmailModalTitle">
+    <div class="modal-card duckmail-modal-card">
+      <div class="modal-header">
+        <h2 id="duckmailModalTitle">✉️ DuckMail</h2>
+        <button type="button" id="closeDuckmailModalBtn" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div id="duckmailModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <input id="profileAvatarFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
   <input id="wallpaperFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif" class="hidden" />
   <div id="toast" class="toast hidden"></div>
 

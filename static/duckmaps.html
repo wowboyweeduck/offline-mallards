@@ -61,6 +61,11 @@
         <div class="dm-panel-actions">
           <button type="button" id="dmAddPinBtn" class="dm-primary-btn">+ Drop Pin Mode</button>
         </div>
+        <div id="dmPinFilterBar" class="ma-pill-bar" style="margin-bottom:8px;">
+          <button type="button" class="ma-filter-pill active" data-dm-lib="all">All</button>
+          <button type="button" class="ma-filter-pill" data-dm-lib="liked">👍 Liked</button>
+          <button type="button" class="ma-filter-pill" data-dm-lib="saved">🔖 Saved</button>
+        </div>
         <div id="dmPinList" class="dm-list"></div>
       </div>
     </aside>
@@ -115,6 +120,8 @@
         <div id="dmPopCoords" class="dm-pop-coords"></div>
         <p id="dmPopNote" class="dm-pop-note"></p>
         <div class="dm-pop-actions">
+          <button type="button" id="dmPopLikeBtn" class="ma-engage-btn" title="Like pin">👍 <span>Like</span></button>
+          <button type="button" id="dmPopSaveBtn" class="ma-engage-btn" title="Save pin">🔖 <span>Save</span></button>
           <button type="button" id="dmPopEditBtn" class="dm-secondary-btn">Edit</button>
           <button type="button" id="dmPopDeleteBtn" class="dm-danger-btn">Delete</button>
         </div>
@@ -182,6 +189,7 @@
 
   <div id="dmToast" class="dm-toast hidden" role="status" aria-live="polite"></div>
 
+  <script src="/static/app_account.js"></script>
   <script src="/static/duckmaps.js"></script>
 </body>
 </html>

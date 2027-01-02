@@ -88,6 +88,8 @@
             <div id="lrImgControls" class="lr-text-controls hidden">
               <button type="button" id="lrZoomBtn" class="lr-tool-btn" title="Toggle fit / actual size">Actual size</button>
             </div>
+            <button type="button" id="lrLikeBtn" class="ma-engage-btn" title="Like read">👍 <span>Like</span></button>
+            <button type="button" id="lrSaveBtn" class="ma-engage-btn" title="Save read">🔖 <span>Save</span></button>
             <button type="button" id="lrFocusBtn" class="lr-tool-btn" title="Toggle wide focus mode">⤢ Focus</button>
             <a id="lrOpenTabBtn" class="lr-tool-btn" href="#" target="_blank" rel="noopener" title="Open raw file in new tab">↗ Open</a>
             <button type="button" id="lrCloseReaderBtn" class="lr-tool-btn" title="Close reader">✕</button>
@@ -112,6 +114,11 @@
 
     <!-- Grid View -->
     <section id="lrGridView" class="lr-grid-view">
+      <div id="lrLibraryFilterBar" class="ma-pill-bar" style="margin-bottom:12px;">
+        <button type="button" class="ma-filter-pill active" data-lr-lib="all">All Reads</button>
+        <button type="button" class="ma-filter-pill" data-lr-lib="liked">👍 Liked</button>
+        <button type="button" class="ma-filter-pill" data-lr-lib="saved">🔖 Saved</button>
+      </div>
       <div id="lrGrid" class="lr-grid"></div>
       <div id="lrEmptyState" class="lr-empty-state hidden">
         <h2>No reads yet</h2>
@@ -128,6 +135,7 @@
     </section>
   </main>
 
+  <script src="/static/app_account.js"></script>
   <script src="/static/littlereads.js"></script>
 </body>
 </html>

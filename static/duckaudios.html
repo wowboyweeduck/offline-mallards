@@ -86,6 +86,10 @@
               </div>
               <h1 id="tnNowTitle" class="tn-now-title">Select a track to listen</h1>
               <p id="tnNowSub" class="tn-muted">Pick any audio file below or press Space to play.</p>
+              <div class="ma-pill-bar" style="margin-top:8px;">
+                <button type="button" id="tnLikeBtn" class="ma-engage-btn" title="Like track">👍 <span>Like</span></button>
+                <button type="button" id="tnSaveBtn" class="ma-engage-btn" title="Save track">🔖 <span>Save</span></button>
+              </div>
             </div>
             <canvas id="tnVisualizer" class="tn-visualizer" width="260" height="64" aria-hidden="true"></canvas>
           </div>
@@ -130,6 +134,8 @@
         <div class="tn-library-tabs">
           <button type="button" id="tnTabLibrary" class="tn-tab active">All Tracks</button>
           <button type="button" id="tnTabAlbums" class="tn-tab">Albums</button>
+          <button type="button" class="ma-filter-pill" data-tn-lib="liked">👍 Liked</button>
+          <button type="button" class="ma-filter-pill" data-tn-lib="saved">🔖 Saved</button>
         </div>
         <div class="tn-library-actions">
           <button type="button" id="tnPlayAllBtn" class="tn-secondary-btn">▶ Play All</button>
@@ -157,6 +163,7 @@
     </section>
   </main>
 
+  <script src="/static/app_account.js"></script>
   <script src="/static/duckaudios.js"></script>
 </body>
 </html>

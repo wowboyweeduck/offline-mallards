@@ -7,13 +7,17 @@ Zero external Python dependencies (uses Python stdlib + kiwix-serve).
 from __future__ import annotations
 
 import atexit
+import base64
 import collections
 import concurrent.futures
 import gzip
+import hmac
 import html
 import json
 import math
 import mimetypes
+mimetypes.add_type("application/wasm", ".wasm")
+mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("text/markdown", ".md")
 mimetypes.add_type("text/markdown", ".markdown")
@@ -29,7 +33,9 @@ mimetypes.add_type("audio/webm", ".weba")
 mimetypes.add_type("audio/x-ms-wma", ".wma")
 import hashlib
 import os
+import random
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -134,9 +140,71 @@ DEFAULT_VIDS_DIR = str(BASE_DIR / "vids")
 DEFAULT_READS_DIR = str(BASE_DIR / "reads")
 DEFAULT_MAPS_DIR = str(BASE_DIR / "maps")
 DEFAULT_AUDIO_DIR = str(BASE_DIR / "audio")
+DEFAULT_TRANSLATOR_DIR = str(BASE_DIR / "translator")
+BERGAMOT_ENGINE_BASE_URL = "https://cdn.jsdelivr.net/npm/@browsermt/bergamot-translator@0.4.9"
+BERGAMOT_ENGINE_FILES = (
+    "translator.js",
+    "worker/translator-worker.js",
+    "worker/bergamot-translator-worker.js",
+    "worker/bergamot-translator-worker.wasm",
+)
+BERGAMOT_REGISTRY_URL = "https://storage.googleapis.com/bergamot-models-sandbox/0.3.3/registry.json"
+BERGAMOT_MODELS_BASE_URL = "https://storage.googleapis.com/bergamot-models-sandbox/0.3.3"
+TRANSLATOR_LANGUAGES: dict[str, str] = {
+    "en": "English",
+    "es": "Spanish",
+    "fr": "French",
+    "de": "German",
+    "it": "Italian",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "uk": "Ukrainian",
+    "pl": "Polish",
+    "nl": "Dutch",
+    "cs": "Czech",
+    "bg": "Bulgarian",
+    "et": "Estonian",
+    "fa": "Persian",
+    "is": "Icelandic",
+    "nb": "Norwegian (Bokmal)",
+    "nn": "Norwegian (Nynorsk)",
+}
+TRANSLATOR_PACKS: list[dict[str, Any]] = [
+    {"code": "es", "name": "Spanish", "pairs": ["enes", "esen"], "approx_mb": 42},
+    {"code": "fr", "name": "French", "pairs": ["enfr", "fren"], "approx_mb": 44},
+    {"code": "de", "name": "German", "pairs": ["ende", "deen"], "approx_mb": 44},
+    {"code": "it", "name": "Italian", "pairs": ["enit", "iten"], "approx_mb": 42},
+    {"code": "pt", "name": "Portuguese", "pairs": ["enpt", "pten"], "approx_mb": 42},
+    {"code": "ru", "name": "Russian", "pairs": ["enru", "ruen"], "approx_mb": 46},
+    {"code": "uk", "name": "Ukrainian", "pairs": ["enuk", "uken"], "approx_mb": 46},
+    {"code": "pl", "name": "Polish", "pairs": ["enpl", "plen"], "approx_mb": 44},
+    {"code": "nl", "name": "Dutch", "pairs": ["ennl", "nlen"], "approx_mb": 42},
+    {"code": "cs", "name": "Czech", "pairs": ["encs", "csen"], "approx_mb": 42},
+    {"code": "bg", "name": "Bulgarian", "pairs": ["enbg", "bgen"], "approx_mb": 42},
+    {"code": "et", "name": "Estonian", "pairs": ["enet", "eten"], "approx_mb": 42},
+    {"code": "fa", "name": "Persian", "pairs": ["enfa", "faen"], "approx_mb": 44},
+    {"code": "is", "name": "Icelandic (to English)", "pairs": ["isen"], "approx_mb": 22},
+    {"code": "nb", "name": "Norwegian Bokmal (to English)", "pairs": ["nben"], "approx_mb": 22},
+    {"code": "nn", "name": "Norwegian Nynorsk (to English)", "pairs": ["nnen"], "approx_mb": 22},
+]
 MAPS_PINS_PATH = DATA_DIR / "maps_pins.json"
 AUTOCORRECT_IGNORED_PATH = DATA_DIR / "autocorrect_ignored.json"
 ADVISOR_CACHE_PATH = DATA_DIR / "advisor_cache.json"
+SEARCH_HISTORY_PATH = DATA_DIR / "search_history.json"
+BOOKMARKS_PATH = DATA_DIR / "bookmarks.json"
+PROFILES_PATH = DATA_DIR / "profiles.json"
+DUCKMAIL_PATH = DATA_DIR / "duckmail.json"
+PROFILE_AVATARS_DIR = DATA_DIR / "profile_avatars"
+PROFILE_EMAIL_RE = re.compile(r"^[a-zA-Z0-9._+-]{1,40}@[a-zA-Z0-9.-]{1,60}\.[a-zA-Z]{2,20}$")
+PROFILE_SETTING_KEYS = (
+    "theme",
+    "home_bg_mode",
+    "home_bg_color",
+    "home_wallpaper",
+    "home_wallpaper_dim",
+    "search_history_mode",
+    "search_history_days",
+)
 
 DEFAULT_OLLAMA_CATALOG: list[dict[str, Any]] = [
     {
@@ -1457,6 +1525,7 @@ class SpellCorrector:
 class DuckSearchApp:
     def __init__(self, auto_start_kiwix: bool = False) -> None:
         self.lock = threading.RLock()
+        self._translator_lock = threading.Lock()
         self.kiwix_proc: subprocess.Popen[bytes] | None = None
         self.kiwix_books: dict[str, dict[str, str]] = {}  # zim_filename -> {content_id, title, summary}
         self.kiwix_error: str = ""
@@ -1468,6 +1537,13 @@ class DuckSearchApp:
         self._ducktube_folder_map: dict[str, Path] = {}
         self._maps_registry: dict[str, dict[str, Any]] = {}
         self._has_explicit_ducktube_mode: bool = False
+        self._ram_search_history: list[dict[str, Any]] = []
+        self._disk_search_history: list[dict[str, Any]] | None = None
+        self._bookmarks_cache: list[dict[str, Any]] | None = None
+        self._profiles_data: dict[str, Any] | None = None
+        self._unlocked_profile_id: str | None = None
+        self._profile_ram_history: dict[str, list[dict[str, Any]]] = {}
+        self._duckmail_data: dict[str, Any] | None = None
         self.config: dict[str, Any] = self._load_config()
         ensure_data_dir_seeded()
         self._migrate_ducktube_config()
@@ -1498,6 +1574,8 @@ class DuckSearchApp:
             "reads_dir": DEFAULT_READS_DIR,
             "maps_dir": DEFAULT_MAPS_DIR,
             "audio_dir": DEFAULT_AUDIO_DIR,
+            "translator_enabled": False,
+            "translator_dir": DEFAULT_TRANSLATOR_DIR,
             "theme": "light",
             "duplicate_label": "Show other results with same name",
             "shortcut_exts": dict(DEFAULT_SHORTCUT_EXTS),
@@ -1510,6 +1588,8 @@ class DuckSearchApp:
             "ollama_model": "",
             "ollama_search_zim": "",
             "ollama_math_mode": "latex",
+            "search_history_mode": "off",
+            "search_history_days": 7,
             "port": 8080,
             "kiwix_port": 8081,
             "sources": [
@@ -1663,6 +1743,379 @@ class DuckSearchApp:
         except OSError as exc:
             print(f"[warn] Could not create DuckAudios folder at {audio_dir}: {exc}", file=sys.stderr)
         return audio_dir
+
+    def get_translator_dir(self, create: bool = False) -> Path:
+        tdir = resolve_dir(self.config.get("translator_dir", DEFAULT_TRANSLATOR_DIR))
+        if create:
+            try:
+                tdir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                print(f"[warn] Could not create Translator folder at {tdir}: {exc}", file=sys.stderr)
+        return tdir
+
+    def _translator_engine_status(self, tdir: Path) -> tuple[bool, int]:
+        engine_dir = tdir / "engine"
+        if not engine_dir.is_dir():
+            return (False, 0)
+        total = 0
+        for rel in BERGAMOT_ENGINE_FILES:
+            fpath = engine_dir / rel
+            if not fpath.is_file():
+                return (False, total)
+            try:
+                sz = fpath.stat().st_size
+                if sz <= 0:
+                    return (False, total)
+                total += sz
+            except OSError:
+                return (False, total)
+        return (True, total)
+
+    def _translator_installed_models(self, tdir: Path) -> dict[str, dict[str, Any]]:
+        models_dir = tdir / "models"
+        installed: dict[str, dict[str, Any]] = {}
+        if not models_dir.is_dir():
+            return installed
+        for pdir in models_dir.iterdir():
+            if not pdir.is_dir():
+                continue
+            pair = pdir.name
+            manifest_path = pdir / "manifest.json"
+            if not manifest_path.is_file():
+                continue
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(manifest, dict):
+                continue
+            total_bytes = 0
+            valid = True
+            for part, info in manifest.items():
+                if not isinstance(info, dict) or not info.get("name"):
+                    continue
+                fpath = pdir / info["name"]
+                if not fpath.is_file():
+                    valid = False
+                    break
+                try:
+                    total_bytes += fpath.stat().st_size
+                except OSError:
+                    valid = False
+                    break
+            if valid and manifest:
+                installed[pair] = {
+                    "pair": pair,
+                    "bytes": total_bytes,
+                    "size_label": format_bytes(total_bytes),
+                    "manifest": manifest,
+                }
+        return installed
+
+    def get_translator_status(self) -> dict[str, Any]:
+        tdir = self.get_translator_dir(create=False)
+        engine_ok, engine_bytes = self._translator_engine_status(tdir)
+        installed_models = self._translator_installed_models(tdir)
+        installed_pairs = sorted(installed_models.keys())
+
+        packs: list[dict[str, Any]] = []
+        total_model_bytes = sum(m["bytes"] for m in installed_models.values())
+        for pack in TRANSLATOR_PACKS:
+            pairs = pack["pairs"]
+            pack_installed = all(p in installed_models for p in pairs)
+            pack_bytes = sum(installed_models[p]["bytes"] for p in pairs if p in installed_models)
+            packs.append({
+                "code": pack["code"],
+                "name": pack["name"],
+                "pairs": pairs,
+                "approx_mb": pack["approx_mb"],
+                "installed": pack_installed,
+                "bytes": pack_bytes,
+                "size_label": format_bytes(pack_bytes) if pack_bytes else f"~{pack['approx_mb']} MB",
+            })
+
+        installed_langs = []
+        if any(p.startswith("en") for p in installed_pairs) or any(p.endswith("en") for p in installed_pairs):
+            installed_langs.append({"code": "en", "name": TRANSLATOR_LANGUAGES["en"]})
+        for pack in packs:
+            if pack["installed"]:
+                installed_langs.append({"code": pack["code"], "name": pack["name"].replace(" (to English)", "")})
+
+        return {
+            "enabled": bool(self.config.get("translator_enabled", False)),
+            "translator_dir": str(tdir),
+            "engine_installed": engine_ok,
+            "engine_bytes": engine_bytes,
+            "engine_size_label": format_bytes(engine_bytes) if engine_ok else "~5.3 MB",
+            "installed_pairs": installed_pairs,
+            "installed_languages": installed_langs,
+            "packs": packs,
+            "total_bytes": engine_bytes + total_model_bytes,
+            "total_size_label": format_bytes(engine_bytes + total_model_bytes),
+        }
+
+    def get_translator_registry(self) -> dict[str, Any]:
+        tdir = self.get_translator_dir(create=False)
+        installed_models = self._translator_installed_models(tdir)
+        registry: dict[str, Any] = {}
+        for pair, entry in installed_models.items():
+            rewritten: dict[str, Any] = {}
+            for part, info in entry["manifest"].items():
+                if not isinstance(info, dict) or not info.get("name"):
+                    continue
+                item = dict(info)
+                item["name"] = f"/translator-assets/models/{pair}/{info['name']}"
+                rewritten[part] = item
+            registry[pair] = rewritten
+        return registry
+
+    @staticmethod
+    def _fetch_url_bytes(url: str, timeout: float = 120.0) -> bytes:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "OfflineMallards/1.0",
+                "Accept-Encoding": "gzip",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            enc = (resp.headers.get("Content-Encoding") or "").lower()
+            if "gzip" in enc:
+                try:
+                    raw = gzip.decompress(raw)
+                except OSError:
+                    pass
+            return raw
+
+    @staticmethod
+    def _atomic_write_bytes(dest: Path, data: bytes) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, dest)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def download_translator_pack(self, lang_code: str) -> dict[str, Any]:
+        code = (lang_code or "").strip().lower()
+        pack = None
+        if code != "_engine":
+            pack = next((p for p in TRANSLATOR_PACKS if p["code"] == code), None)
+            if not pack:
+                raise ValueError(f"Unknown language pack: {lang_code}")
+
+        with self._translator_lock:
+            tdir = self.get_translator_dir(create=True)
+            engine_dir = tdir / "engine"
+
+            engine_ok, _ = self._translator_engine_status(tdir)
+            if not engine_ok or code == "_engine":
+                for rel in BERGAMOT_ENGINE_FILES:
+                    dest = engine_dir / rel
+                    data = self._fetch_url_bytes(f"{BERGAMOT_ENGINE_BASE_URL}/{rel}", timeout=120.0)
+                    if not data:
+                        raise ValueError(f"Empty response downloading engine file: {rel}")
+                    self._atomic_write_bytes(dest, data)
+
+            if code == "_engine":
+                return {"ok": True, "status": self.get_translator_status()}
+
+            assert pack is not None
+            reg_bytes = self._fetch_url_bytes(BERGAMOT_REGISTRY_URL, timeout=30.0)
+            remote_registry = json.loads(reg_bytes.decode("utf-8"))
+
+            created_dirs: list[Path] = []
+            try:
+                for pair in pack["pairs"]:
+                    pair_entry = remote_registry.get(pair)
+                    if not isinstance(pair_entry, dict):
+                        raise ValueError(f"Language pair '{pair}' not found in Bergamot registry.")
+                    pair_dir = tdir / "models" / pair
+                    existed = pair_dir.exists()
+                    pair_dir.mkdir(parents=True, exist_ok=True)
+                    if not existed:
+                        created_dirs.append(pair_dir)
+                    saved_manifest: dict[str, Any] = {}
+                    for part, info in pair_entry.items():
+                        if not isinstance(info, dict) or not info.get("name"):
+                            continue
+                        fname = Path(info["name"]).name
+                        file_url = f"{BERGAMOT_MODELS_BASE_URL}/{pair}/{fname}"
+                        data = self._fetch_url_bytes(file_url, timeout=180.0)
+                        expected_hash = (info.get("expectedSha256Hash") or "").strip().lower()
+                        if expected_hash:
+                            actual_hash = hashlib.sha256(data).hexdigest().lower()
+                            if actual_hash != expected_hash:
+                                raise ValueError(f"Checksum mismatch for {fname}")
+                        self._atomic_write_bytes(pair_dir / fname, data)
+                        saved_manifest[part] = dict(info, name=fname)
+                    self._atomic_write_bytes(
+                        pair_dir / "manifest.json",
+                        json.dumps(saved_manifest, indent=2).encode("utf-8"),
+                    )
+            except Exception:
+                for d in created_dirs:
+                    shutil.rmtree(d, ignore_errors=True)
+                raise
+
+            return {"ok": True, "status": self.get_translator_status()}
+
+    def delete_translator_pack(self, lang_code: str) -> dict[str, Any]:
+        code = (lang_code or "").strip().lower()
+        pack = None
+        if code != "_engine":
+            pack = next((p for p in TRANSLATOR_PACKS if p["code"] == code), None)
+            if not pack:
+                raise ValueError(f"Unknown language pack: {lang_code}")
+
+        with self._translator_lock:
+            tdir = self.get_translator_dir(create=False)
+            if code == "_engine":
+                engine_dir = tdir / "engine"
+                if engine_dir.is_dir():
+                    shutil.rmtree(engine_dir, ignore_errors=True)
+                return {"ok": True, "status": self.get_translator_status()}
+
+            assert pack is not None
+            for pair in pack["pairs"]:
+                pair_dir = tdir / "models" / pair
+                if pair_dir.is_dir():
+                    shutil.rmtree(pair_dir, ignore_errors=True)
+            return {"ok": True, "status": self.get_translator_status()}
+
+    def rescan_library(self) -> dict[str, Any]:
+        self.sync_sources()
+        self._refresh_spell_vocab()
+        self._ensure_kiwix_running(force=False)
+        return self.get_public_state()
+
+    def pick_lucky_item(self) -> dict[str, Any]:
+        candidates: list[dict[str, str]] = []
+        for app_item in self.discover_html_apps():
+            candidates.append({
+                "title": app_item.get("name", "HTML App"),
+                "url": app_item.get("url", "/"),
+                "type": "Local HTML App",
+            })
+        for v in self.discover_videos("").get("videos", []):
+            vid_id = v.get("id") or v.get("name") or ""
+            if vid_id:
+                candidates.append({
+                    "title": v.get("title") or v.get("name") or "DuckTube Video",
+                    "url": f"/ducktube?v={urllib.parse.quote(str(vid_id))}",
+                    "type": "DuckTube",
+                })
+        for r in self.discover_reads("").get("items", []):
+            rid = r.get("id") or ""
+            if rid:
+                candidates.append({
+                    "title": r.get("title") or r.get("name") or "Little Reads",
+                    "url": f"/littlereads?r={urllib.parse.quote(str(rid))}",
+                    "type": "Little Reads",
+                })
+        for a in self.discover_audio("").get("tracks", []):
+            aid = a.get("id") or ""
+            if aid:
+                candidates.append({
+                    "title": a.get("title") or a.get("name") or "DuckAudios",
+                    "url": f"/duckaudios?t={urllib.parse.quote(str(aid))}",
+                    "type": "DuckAudios",
+                })
+        for m in self.discover_maps("").get("maps", []):
+            mid = m.get("id") or ""
+            if mid:
+                candidates.append({
+                    "title": m.get("title") or m.get("name") or "DuckMaps",
+                    "url": f"/maps?m={urllib.parse.quote(str(mid))}",
+                    "type": "DuckMaps",
+                })
+        if not candidates:
+            return {"ok": False, "error": "No local apps, videos, books, audio, or maps found yet."}
+        return {"ok": True, "item": random.choice(candidates)}
+
+    @staticmethod
+    def _dir_size_bytes(path: Path) -> int:
+        if not path.exists():
+            return 0
+        total = 0
+        try:
+            for root, _dirs, files in os.walk(path):
+                for fname in files:
+                    try:
+                        total += (Path(root) / fname).stat().st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return total
+
+    def get_storage_breakdown(self) -> dict[str, Any]:
+        zims = self.discover_zim_files()
+        kiwix_bytes = sum(z.get("size", 0) for z in zims)
+        html_bytes = self._dir_size_bytes(resolve_dir(self.config.get("html_dir", DEFAULT_HTML_DIR)))
+        vids_bytes = self.discover_videos("").get("storage", {}).get("total_bytes", 0)
+        reads_bytes = self._dir_size_bytes(self.ensure_reads_dir())
+        audio_bytes = self.discover_audio("").get("storage", {}).get("total_bytes", 0)
+        maps_bytes = self._dir_size_bytes(self.ensure_maps_dir())
+        tr_bytes = self.get_translator_status().get("total_bytes", 0)
+
+        items = [
+            {"id": "kiwix", "label": "Kiwix (.zim)", "bytes": kiwix_bytes, "size_label": format_bytes(kiwix_bytes)},
+            {"id": "ducktube", "label": "DuckTube Videos", "bytes": vids_bytes, "size_label": format_bytes(vids_bytes)},
+            {"id": "duckaudios", "label": "DuckAudios", "bytes": audio_bytes, "size_label": format_bytes(audio_bytes)},
+            {"id": "littlereads", "label": "Little Reads", "bytes": reads_bytes, "size_label": format_bytes(reads_bytes)},
+            {"id": "duckmaps", "label": "DuckMaps", "bytes": maps_bytes, "size_label": format_bytes(maps_bytes)},
+            {"id": "html", "label": "Local HTML Apps", "bytes": html_bytes, "size_label": format_bytes(html_bytes)},
+            {"id": "translator", "label": "Offline Translator", "bytes": tr_bytes, "size_label": format_bytes(tr_bytes)},
+        ]
+        total_bytes = sum(i["bytes"] for i in items)
+        return {"items": items, "total_bytes": total_bytes, "total_size_label": format_bytes(total_bytes)}
+
+    @staticmethod
+    def find_libreoffice() -> str | None:
+        for cmd in ("soffice", "soffice.exe", "libreoffice"):
+            found = shutil.which(cmd)
+            if found:
+                return found
+        if os.name == "nt":
+            candidates = [
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "LibreOffice" / "program" / "soffice.exe",
+                Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "LibreOffice" / "program" / "soffice.exe",
+            ]
+            for cand in candidates:
+                if cand.is_file():
+                    return str(cand)
+        return None
+
+    def get_libreoffice_status(self) -> dict[str, Any]:
+        exe = self.find_libreoffice()
+        return {"installed": bool(exe), "path": exe or ""}
+
+    def launch_libreoffice(self, mode: str = "writer") -> dict[str, Any]:
+        exe = self.find_libreoffice()
+        if not exe:
+            return {"ok": False, "not_installed": True, "error": "LibreOffice is not installed on this PC."}
+        flag_map = {
+            "writer": "--writer",
+            "calc": "--calc",
+            "impress": "--impress",
+            "draw": "--draw",
+        }
+        flag = flag_map.get((mode or "writer").strip().lower(), "--writer")
+        try:
+            subprocess.Popen([exe, flag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {"ok": True, "mode": mode}
+        except Exception as exc:
+            return {"ok": False, "error": f"Could not launch LibreOffice: {exc}"}
 
     @staticmethod
     def _classify_audio(suffix: str) -> tuple[str, str]:
@@ -3164,6 +3617,569 @@ class DuckSearchApp:
                 if self.kiwix_books:
                     self.kiwix_error = ""
 
+    # --- Profiles, Auth, App Engagement & DuckMail ---
+
+    @staticmethod
+    def _hash_password(password: str) -> str:
+        salt = secrets.token_hex(16)
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120000)
+        return f"pbkdf2_sha256${salt}${dk.hex()}"
+
+    @staticmethod
+    def _verify_password(password: str, stored_hash: str) -> bool:
+        try:
+            algo, salt, digest_hex = stored_hash.split("$", 2)
+            if algo != "pbkdf2_sha256":
+                return False
+            dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120000)
+            return hmac.compare_digest(dk.hex(), digest_hex)
+        except Exception:
+            return False
+
+    def _load_profiles_data(self) -> dict[str, Any]:
+        if self._profiles_data is not None:
+            return self._profiles_data
+        default_data: dict[str, Any] = {"active_profile_id": None, "profiles": []}
+        if PROFILES_PATH.exists():
+            try:
+                raw = json.loads(PROFILES_PATH.read_text(encoding="utf-8-sig"))
+                if isinstance(raw, dict):
+                    profs = raw.get("profiles")
+                    active_id = raw.get("active_profile_id")
+                    if isinstance(profs, list):
+                        default_data["profiles"] = [p for p in profs if isinstance(p, dict) and p.get("id") and p.get("email")]
+                    if isinstance(active_id, str) and any(p["id"] == active_id for p in default_data["profiles"]):
+                        default_data["active_profile_id"] = active_id
+            except Exception:
+                pass
+        self._profiles_data = default_data
+        return self._profiles_data
+
+    def _save_profiles_data(self) -> None:
+        data = self._load_profiles_data()
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps(data, indent=2)
+        fd, tmp_name = tempfile.mkstemp(prefix=".profiles.", suffix=".tmp", dir=str(DATA_DIR))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, PROFILES_PATH)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def _find_profile_by_id(self, pid: str | None) -> dict[str, Any] | None:
+        if not pid:
+            return None
+        for p in self._load_profiles_data()["profiles"]:
+            if p.get("id") == pid:
+                return p
+        return None
+
+    def _find_profile_by_email(self, email: str | None) -> dict[str, Any] | None:
+        em = (email or "").strip().lower()
+        if not em:
+            return None
+        for p in self._load_profiles_data()["profiles"]:
+            if str(p.get("email") or "").strip().lower() == em:
+                return p
+        return None
+
+    def _get_unlocked_profile(self) -> dict[str, Any] | None:
+        data = self._load_profiles_data()
+        active_id = data.get("active_profile_id")
+        if not active_id or active_id != self._unlocked_profile_id:
+            return None
+        return self._find_profile_by_id(active_id)
+
+    def is_profile_locked(self) -> bool:
+        with self.lock:
+            data = self._load_profiles_data()
+            active_id = data.get("active_profile_id")
+            if not active_id:
+                return False
+            if self._find_profile_by_id(active_id) is None:
+                return False
+            return active_id != self._unlocked_profile_id
+
+    def _load_duckmail_data(self) -> dict[str, Any]:
+        if self._duckmail_data is not None:
+            return self._duckmail_data
+        default_mail: dict[str, Any] = {"messages": []}
+        if DUCKMAIL_PATH.exists():
+            try:
+                raw = json.loads(DUCKMAIL_PATH.read_text(encoding="utf-8-sig"))
+                if isinstance(raw, dict) and isinstance(raw.get("messages"), list):
+                    default_mail["messages"] = [m for m in raw["messages"] if isinstance(m, dict) and m.get("id")]
+            except Exception:
+                pass
+        self._duckmail_data = default_mail
+        return self._duckmail_data
+
+    def _save_duckmail_data(self) -> None:
+        data = self._load_duckmail_data()
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps(data, indent=2)
+        fd, tmp_name = tempfile.mkstemp(prefix=".duckmail.", suffix=".tmp", dir=str(DATA_DIR))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, DUCKMAIL_PATH)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def _unread_mail_count_for(self, profile: dict[str, Any]) -> int:
+        em = str(profile.get("email") or "").strip().lower()
+        pid = profile.get("id")
+        if not em or not pid:
+            return 0
+        count = 0
+        for msg in self._load_duckmail_data()["messages"]:
+            if str(msg.get("to_email") or "").strip().lower() != em:
+                continue
+            if pid in (msg.get("deleted_by") or []):
+                continue
+            if pid not in (msg.get("read_by") or []):
+                count += 1
+        return count
+
+    def _public_profile_summary(self, p: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": p["id"],
+            "email": p["email"],
+            "username": p.get("username", ""),
+            "domain": p.get("domain", ""),
+            "display_name": p.get("display_name") or p.get("username") or p["email"],
+            "password_hint": p.get("password_hint", ""),
+            "pfp_type": p.get("pfp_type", "default"),
+            "pfp_value": p.get("pfp_value", ""),
+            "created_at": p.get("created_at", 0),
+        }
+
+    def _public_profile_full(self, p: dict[str, Any]) -> dict[str, Any]:
+        summary = self._public_profile_summary(p)
+        summary["settings"] = dict(p.get("settings") or {})
+        summary["app_logins"] = dict(p.get("app_logins") or {})
+        summary["engagement"] = dict(p.get("engagement") or {})
+        summary["duckie_papers"] = str(p.get("duckie_papers") or "")
+        summary["unread_mail_count"] = self._unread_mail_count_for(p)
+        return summary
+
+    def _get_profile_state_unlocked(self) -> dict[str, Any]:
+        data = self._load_profiles_data()
+        active_id = data.get("active_profile_id")
+        active_prof = self._find_profile_by_id(active_id)
+        unlocked_prof = self._get_unlocked_profile()
+        is_locked = bool(active_prof is not None and unlocked_prof is None)
+        return {
+            "guest": active_prof is None,
+            "locked": is_locked,
+            "unlocked": unlocked_prof is not None,
+            "active_profile_id": active_id,
+            "active_profile": self._public_profile_full(unlocked_prof) if unlocked_prof else None,
+            "locked_profile": self._public_profile_summary(active_prof) if is_locked and active_prof else None,
+            "profiles": [self._public_profile_summary(p) for p in data["profiles"]],
+        }
+
+    def get_profiles_state(self) -> dict[str, Any]:
+        with self.lock:
+            return self._get_profile_state_unlocked()
+
+    def create_profile(self, payload: dict[str, Any]) -> dict[str, Any]:
+        email = str(payload.get("email") or "").strip().lower()
+        password = str(payload.get("password") or "")
+        display_name = str(payload.get("display_name") or "").strip()
+        password_hint = str(payload.get("password_hint") or "").strip()[:120]
+        pfp_type = str(payload.get("pfp_type") or "default").strip().lower()
+        pfp_value = str(payload.get("pfp_value") or "").strip()
+
+        if not PROFILE_EMAIL_RE.match(email):
+            raise ValueError("Enter a valid custom email like alex@duck.local.")
+        if len(password) < 3:
+            raise ValueError("Password must be at least 3 characters.")
+        if pfp_type not in ("default", "emoji", "color", "image"):
+            pfp_type = "default"
+        if pfp_type == "color" and not re.fullmatch(r"#[0-9a-fA-F]{6}", pfp_value):
+            pfp_value = "#2563eb"
+        if pfp_type == "emoji":
+            pfp_value = (pfp_value or "🦆")[:16]
+        if pfp_type == "image":
+            if not pfp_value.startswith("/profile-avatars/") or len(pfp_value) > 256 or ".." in pfp_value:
+                pfp_type = "default"
+                pfp_value = ""
+
+        username, domain = email.split("@", 1)
+        if not display_name:
+            display_name = username
+
+        with self.lock:
+            if self._find_profile_by_email(email) is not None:
+                raise ValueError("A profile with that email already exists.")
+            pid = f"prof_{secrets.token_hex(8)}"
+            now = time.time()
+            new_prof: dict[str, Any] = {
+                "id": pid,
+                "email": email,
+                "username": username,
+                "domain": domain,
+                "display_name": display_name[:60],
+                "password_hash": self._hash_password(password),
+                "password_hint": password_hint,
+                "pfp_type": pfp_type,
+                "pfp_value": pfp_value,
+                "created_at": now,
+                "settings": {
+                    "theme": self.config.get("theme", "light"),
+                    "home_bg_mode": "default",
+                    "home_bg_color": "#1e3a5f",
+                    "home_wallpaper": "",
+                    "home_wallpaper_dim": 35,
+                    "search_history_mode": "off",
+                    "search_history_days": 7,
+                },
+                "bookmarks": [],
+                "search_history": [],
+                "duckie_papers": "",
+                "app_logins": {
+                    "ducktube": True,
+                    "littlereads": True,
+                    "duckmaps": True,
+                    "duckaudios": True,
+                },
+                "engagement": {
+                    "ducktube": {"liked": [], "saved": []},
+                    "duckaudios": {"liked": [], "saved": []},
+                    "littlereads": {"liked": [], "saved": []},
+                    "duckmaps": {"liked": [], "saved": []},
+                },
+            }
+            data = self._load_profiles_data()
+            data["profiles"].append(new_prof)
+            data["active_profile_id"] = pid
+            self._unlocked_profile_id = pid
+            self._save_profiles_data()
+
+            mail_data = self._load_duckmail_data()
+            mail_data["messages"].insert(
+                0,
+                {
+                    "id": f"msg_{secrets.token_hex(8)}",
+                    "from_email": "mallards@offline.local",
+                    "from_name": "Offline Mallards",
+                    "to_email": email,
+                    "subject": f"Welcome to Offline Mallards, {display_name}!",
+                    "body": (
+                        f"Your offline profile ({email}) is ready.\n\n"
+                        "• Your theme, bookmarks, search history, and Duckie Papers are saved to this profile.\n"
+                        "• Your profile password unlocks all built-in apps (DuckTube, Little Reads, DuckMaps, DuckAudios).\n"
+                        "• You can send local DuckMail messages to any other profile on this PC!"
+                    ),
+                    "created_at": now,
+                    "read_by": [],
+                    "deleted_by": [],
+                },
+            )
+            self._save_duckmail_data()
+            return {"ok": True, "profile_state": self._get_profile_state_unlocked()}
+
+    def unlock_profile(self, payload: dict[str, Any]) -> dict[str, Any]:
+        pid = str(payload.get("profile_id") or "").strip()
+        email = str(payload.get("email") or "").strip().lower()
+        password = str(payload.get("password") or "")
+        with self.lock:
+            prof = self._find_profile_by_id(pid) if pid else self._find_profile_by_email(email)
+            if prof is None:
+                raise ValueError("Profile not found.")
+            if not self._verify_password(password, str(prof.get("password_hash") or "")):
+                raise ValueError("Incorrect password.")
+            data = self._load_profiles_data()
+            data["active_profile_id"] = prof["id"]
+            self._unlocked_profile_id = prof["id"]
+            self._save_profiles_data()
+            return {"ok": True, "profile_state": self._get_profile_state_unlocked()}
+
+    def lock_profile(self) -> dict[str, Any]:
+        with self.lock:
+            self._unlocked_profile_id = None
+            return {"ok": True, "profile_state": self._get_profile_state_unlocked()}
+
+    def switch_to_guest(self) -> dict[str, Any]:
+        with self.lock:
+            data = self._load_profiles_data()
+            data["active_profile_id"] = None
+            self._unlocked_profile_id = None
+            self._save_profiles_data()
+            return {"ok": True, "profile_state": self._get_profile_state_unlocked()}
+
+    def update_profile(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            prof = self._get_unlocked_profile()
+            if prof is None:
+                raise ValueError("Unlock a profile first.")
+            if "display_name" in payload and isinstance(payload["display_name"], str):
+                dn = payload["display_name"].strip()
+                if dn:
+                    prof["display_name"] = dn[:60]
+            if "password_hint" in payload and isinstance(payload["password_hint"], str):
+                prof["password_hint"] = payload["password_hint"].strip()[:120]
+            if "pfp_type" in payload and payload["pfp_type"] in ("default", "emoji", "color", "image"):
+                ptype = payload["pfp_type"]
+                pval = str(payload.get("pfp_value") or "").strip()
+                if ptype == "color" and not re.fullmatch(r"#[0-9a-fA-F]{6}", pval):
+                    pval = "#2563eb"
+                if ptype == "emoji":
+                    pval = (pval or "🦆")[:16]
+                if ptype == "image":
+                    if not pval.startswith("/profile-avatars/") or len(pval) > 256 or ".." in pval:
+                        ptype = "default"
+                        pval = ""
+                prof["pfp_type"] = ptype
+                prof["pfp_value"] = pval
+            if "duckie_papers" in payload and isinstance(payload["duckie_papers"], str):
+                prof["duckie_papers"] = payload["duckie_papers"][:100000]
+            if payload.get("new_password"):
+                cur_pw = str(payload.get("current_password") or "")
+                new_pw = str(payload.get("new_password") or "")
+                if not self._verify_password(cur_pw, str(prof.get("password_hash") or "")):
+                    raise ValueError("Current password is incorrect.")
+                if len(new_pw) < 3:
+                    raise ValueError("New password must be at least 3 characters.")
+                prof["password_hash"] = self._hash_password(new_pw)
+            self._save_profiles_data()
+            return {"ok": True, "profile_state": self._get_profile_state_unlocked()}
+
+    def save_profile_avatar_data_url(self, data_url: str) -> dict[str, Any]:
+        with self.lock:
+            prof = self._get_unlocked_profile()
+            if prof is None:
+                raise ValueError("Unlock a profile first.")
+            m = re.match(r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$", data_url.strip())
+            if not m:
+                raise ValueError("Invalid image format. Use PNG, JPG, WEBP, or GIF.")
+            ext = "jpg" if m.group(1) == "jpeg" else m.group(1)
+            raw = base64.b64decode(m.group(2))
+            if len(raw) > 2 * 1024 * 1024:
+                raise ValueError("Profile image must be 2 MB or smaller.")
+            PROFILE_AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+            old_pfp = str(prof.get("pfp_value") or "")
+            fname = f"{prof['id']}_{int(time.time() * 1000)}.{ext}"
+            out_path = PROFILE_AVATARS_DIR / fname
+            self._atomic_write_bytes(out_path, raw)
+            url = f"/profile-avatars/{fname}"
+            prof["pfp_type"] = "image"
+            prof["pfp_value"] = url
+            self._save_profiles_data()
+            if old_pfp.startswith("/profile-avatars/"):
+                old_name = old_pfp[len("/profile-avatars/") :]
+                if old_name and old_name != fname:
+                    try:
+                        old_path = (PROFILE_AVATARS_DIR / old_name).resolve()
+                        old_path.relative_to(PROFILE_AVATARS_DIR.resolve())
+                        if old_path.is_file():
+                            old_path.unlink()
+                    except (ValueError, OSError):
+                        pass
+            return {"ok": True, "url": url, "profile_state": self._get_profile_state_unlocked()}
+
+    def app_login(self, payload: dict[str, Any]) -> dict[str, Any]:
+        app_name = str(payload.get("app") or "").strip().lower()
+        if app_name not in ("ducktube", "littlereads", "duckmaps", "duckaudios"):
+            raise ValueError("Unknown app.")
+        via = str(payload.get("via") or "email").strip().lower()
+        email = str(payload.get("email") or "").strip().lower()
+        password = str(payload.get("password") or "")
+
+        with self.lock:
+            unlocked = self._get_unlocked_profile()
+            if via == "mallards":
+                if unlocked is None:
+                    return {"ok": False, "needs_unlock": True, "profile_state": self._get_profile_state_unlocked()}
+                unlocked.setdefault("app_logins", {})[app_name] = True
+                self._save_profiles_data()
+                return {"ok": True, "profile_state": self._get_profile_state_unlocked()}
+
+            if not email:
+                raise ValueError("Enter your email or use Login with Duck Mallards.")
+            target = self._find_profile_by_email(email)
+            if target is None:
+                raise ValueError("No profile found with that email.")
+            if unlocked is not None and unlocked["id"] == target["id"]:
+                target.setdefault("app_logins", {})[app_name] = True
+                self._save_profiles_data()
+                return {"ok": True, "profile_state": self._get_profile_state_unlocked()}
+            if not password:
+                return {
+                    "ok": False,
+                    "needs_password": True,
+                    "hint": target.get("password_hint", ""),
+                    "profile_id": target["id"],
+                    "display_name": target.get("display_name") or target["email"],
+                }
+            if not self._verify_password(password, str(target.get("password_hash") or "")):
+                raise ValueError("Incorrect password for that profile.")
+            data = self._load_profiles_data()
+            data["active_profile_id"] = target["id"]
+            self._unlocked_profile_id = target["id"]
+            target.setdefault("app_logins", {})[app_name] = True
+            self._save_profiles_data()
+            return {"ok": True, "profile_state": self._get_profile_state_unlocked()}
+
+    def get_app_engagement(self, app_name: str) -> dict[str, Any]:
+        app_key = app_name.strip().lower()
+        if app_key not in ("ducktube", "littlereads", "duckmaps", "duckaudios"):
+            raise ValueError("Unknown app.")
+        with self.lock:
+            prof = self._get_unlocked_profile()
+            pstate = self._get_profile_state_unlocked()
+            if prof is None:
+                return {"logged_in": False, "liked": [], "saved": [], "profile_state": pstate}
+            logged_in = bool((prof.get("app_logins") or {}).get(app_key, False))
+            eng = (prof.get("engagement") or {}).get(app_key) or {}
+            return {
+                "logged_in": logged_in,
+                "liked": list(eng.get("liked") or []),
+                "saved": list(eng.get("saved") or []),
+                "profile_state": pstate,
+            }
+
+    def toggle_app_engagement(self, payload: dict[str, Any]) -> dict[str, Any]:
+        app_key = str(payload.get("app") or "").strip().lower()
+        action = str(payload.get("action") or "").strip().lower()
+        item_id = str(payload.get("item_id") or "").strip()
+        if app_key not in ("ducktube", "littlereads", "duckmaps", "duckaudios"):
+            raise ValueError("Unknown app.")
+        if action not in ("like", "save"):
+            raise ValueError("Invalid action.")
+        if not item_id:
+            raise ValueError("Missing item_id.")
+        with self.lock:
+            prof = self._get_unlocked_profile()
+            if prof is None:
+                raise ValueError("Sign in to a profile first.")
+            if not (prof.get("app_logins") or {}).get(app_key, False):
+                raise ValueError("Please log in to this app first.")
+            eng = prof.setdefault("engagement", {}).setdefault(app_key, {"liked": [], "saved": []})
+            bucket_key = "liked" if action == "like" else "saved"
+            bucket: list[str] = list(eng.get(bucket_key) or [])
+            if item_id in bucket:
+                bucket = [x for x in bucket if x != item_id]
+                active = False
+            else:
+                bucket.insert(0, item_id)
+                active = True
+            eng[bucket_key] = bucket
+            self._save_profiles_data()
+            return {"ok": True, "active": active, "liked": list(eng.get("liked") or []), "saved": list(eng.get("saved") or [])}
+
+    def get_duckmail(self) -> dict[str, Any]:
+        with self.lock:
+            prof = self._get_unlocked_profile()
+            if prof is None:
+                return {"ok": False, "locked": True, "inbox": [], "sent": [], "contacts": []}
+            em = str(prof["email"]).strip().lower()
+            pid = prof["id"]
+            msgs = self._load_duckmail_data()["messages"]
+            inbox: list[dict[str, Any]] = []
+            sent: list[dict[str, Any]] = []
+            for m in msgs:
+                if pid in (m.get("deleted_by") or []):
+                    continue
+                item = {
+                    "id": m["id"],
+                    "from_email": m.get("from_email", ""),
+                    "from_name": m.get("from_name", ""),
+                    "to_email": m.get("to_email", ""),
+                    "subject": m.get("subject", "(no subject)"),
+                    "body": m.get("body", ""),
+                    "created_at": m.get("created_at", 0),
+                    "read": pid in (m.get("read_by") or []),
+                }
+                if str(m.get("to_email") or "").strip().lower() == em:
+                    inbox.append(item)
+                if str(m.get("from_email") or "").strip().lower() == em:
+                    sent.append(item)
+            contacts = [
+                {"email": p["email"], "display_name": p.get("display_name") or p["email"]}
+                for p in self._load_profiles_data()["profiles"]
+            ]
+            return {"ok": True, "email": prof["email"], "inbox": inbox, "sent": sent, "contacts": contacts}
+
+    def send_duckmail(self, payload: dict[str, Any]) -> dict[str, Any]:
+        to_email = str(payload.get("to_email") or "").strip().lower()
+        subject = str(payload.get("subject") or "").strip()[:140] or "(no subject)"
+        body = str(payload.get("body") or "").strip()[:10000]
+        if not to_email:
+            raise ValueError("Recipient email is required.")
+        if not body:
+            raise ValueError("Message body cannot be empty.")
+        with self.lock:
+            prof = self._get_unlocked_profile()
+            if prof is None:
+                raise ValueError("Sign in to send DuckMail.")
+            recipient = self._find_profile_by_email(to_email)
+            if recipient is None:
+                raise ValueError(f"No local profile found for {to_email}.")
+            mail_data = self._load_duckmail_data()
+            msg = {
+                "id": f"msg_{secrets.token_hex(8)}",
+                "from_email": prof["email"],
+                "from_name": prof.get("display_name") or prof["email"],
+                "to_email": recipient["email"],
+                "subject": subject,
+                "body": body,
+                "created_at": time.time(),
+                "read_by": [prof["id"]] if recipient["id"] == prof["id"] else [],
+                "deleted_by": [],
+            }
+            mail_data["messages"].insert(0, msg)
+            self._save_duckmail_data()
+            return {"ok": True, "message": msg}
+
+    def mark_duckmail_read(self, msg_id: str) -> dict[str, Any]:
+        with self.lock:
+            prof = self._get_unlocked_profile()
+            if prof is None:
+                raise ValueError("Sign in first.")
+            pid = prof["id"]
+            mail_data = self._load_duckmail_data()
+            for m in mail_data["messages"]:
+                if m.get("id") == msg_id:
+                    rb = list(m.get("read_by") or [])
+                    if pid not in rb:
+                        rb.append(pid)
+                        m["read_by"] = rb
+                        self._save_duckmail_data()
+                    break
+            return {"ok": True, "unread_mail_count": self._unread_mail_count_for(prof)}
+
+    def delete_duckmail(self, msg_id: str) -> dict[str, Any]:
+        with self.lock:
+            prof = self._get_unlocked_profile()
+            if prof is None:
+                raise ValueError("Sign in first.")
+            pid = prof["id"]
+            mail_data = self._load_duckmail_data()
+            for m in mail_data["messages"]:
+                if m.get("id") == msg_id:
+                    db = list(m.get("deleted_by") or [])
+                    if pid not in db:
+                        db.append(pid)
+                        m["deleted_by"] = db
+                        self._save_duckmail_data()
+                    break
+            return {"ok": True, "unread_mail_count": self._unread_mail_count_for(prof)}
+
     def get_public_state(self) -> dict[str, Any]:
         self._maybe_refresh_kiwix_catalog()
         with self.lock:
@@ -3182,16 +4198,18 @@ class DuckSearchApp:
                         item["content_id"] = book["content_id"]
                 sources.append(item)
 
-            wallpaper_name = self.config.get("home_wallpaper", "")
+            active_profile = self._get_unlocked_profile()
+            settings_src = active_profile["settings"] if active_profile else self.config
+            wallpaper_name = settings_src.get("home_wallpaper", self.config.get("home_wallpaper", ""))
             wallpaper_url = ""
             if wallpaper_name and (WALLPAPERS_DIR / wallpaper_name).is_file():
                 wallpaper_url = f"/wallpapers/{urllib.parse.quote(wallpaper_name)}"
-            bg_mode = self.config.get("home_bg_mode")
+            bg_mode = settings_src.get("home_bg_mode", self.config.get("home_bg_mode"))
             if bg_mode not in ("default", "image", "color"):
                 bg_mode = "image" if wallpaper_url else "default"
             if bg_mode == "image" and not wallpaper_url:
                 bg_mode = "default"
-            bg_color = self.config.get("home_bg_color", "#1e3a5f")
+            bg_color = settings_src.get("home_bg_color", self.config.get("home_bg_color", "#1e3a5f"))
 
             return {
                 "config": {
@@ -3203,12 +4221,14 @@ class DuckSearchApp:
                     "reads_dir": self.config.get("reads_dir", DEFAULT_READS_DIR),
                     "maps_dir": self.config.get("maps_dir", DEFAULT_MAPS_DIR),
                     "audio_dir": self.config.get("audio_dir", DEFAULT_AUDIO_DIR),
-                    "theme": self.config.get("theme", "light"),
+                    "translator_enabled": bool(self.config.get("translator_enabled", False)),
+                    "translator_dir": self.config.get("translator_dir", DEFAULT_TRANSLATOR_DIR),
+                    "theme": settings_src.get("theme", self.config.get("theme", "light")),
                     "duplicate_label": self.config.get("duplicate_label", "Show other results with same name"),
                     "shortcut_exts": self.get_shortcut_exts(),
                     "home_wallpaper": wallpaper_name if wallpaper_url else "",
                     "home_wallpaper_url": wallpaper_url,
-                    "home_wallpaper_dim": max(0, min(80, self._safe_int(self.config.get("home_wallpaper_dim", 35), 35))),
+                    "home_wallpaper_dim": max(0, min(80, self._safe_int(settings_src.get("home_wallpaper_dim", self.config.get("home_wallpaper_dim", 35)), 35))),
                     "home_bg_mode": bg_mode,
                     "home_bg_color": bg_color,
                     "ollama_enabled": bool(self.config.get("ollama_enabled", False)),
@@ -3218,6 +4238,8 @@ class DuckSearchApp:
                     "ollama_math_mode": self.config.get("ollama_math_mode", "latex")
                     if self.config.get("ollama_math_mode") in ("latex", "unicode")
                     else "latex",
+                    "search_history_mode": self.get_search_history_mode(),
+                    "search_history_days": self.get_search_history_days(),
                     "port": self.config.get("port", 8080),
                     "kiwix_port": self.config.get("kiwix_port", 8081),
                 },
@@ -3234,6 +4256,7 @@ class DuckSearchApp:
                     "error": self.kiwix_error,
                     "port": self.config.get("kiwix_port", 8081),
                 },
+                "profile": self._get_profile_state_unlocked(),
             }
 
     @staticmethod
@@ -3242,6 +4265,350 @@ class DuckSearchApp:
             return int(value)
         except (TypeError, ValueError):
             return default
+
+    def get_search_history_mode(self) -> str:
+        prof = self._get_unlocked_profile()
+        src = prof["settings"] if prof else self.config
+        mode = src.get("search_history_mode", self.config.get("search_history_mode", "off"))
+        return mode if mode in ("off", "ram", "disk") else "off"
+
+    def get_search_history_days(self) -> int:
+        prof = self._get_unlocked_profile()
+        src = prof["settings"] if prof else self.config
+        days = self._safe_int(src.get("search_history_days", self.config.get("search_history_days", 7)), 7)
+        return max(1, min(3650, days))
+
+    def _prune_history_items(self, items: list[dict[str, Any]], days: int) -> tuple[list[dict[str, Any]], bool]:
+        cutoff = time.time() - (days * 86400)
+        kept: list[dict[str, Any]] = []
+        changed = False
+        for item in items:
+            if not isinstance(item, dict):
+                changed = True
+                continue
+            q = str(item.get("query") or "").strip()
+            try:
+                ts = float(item.get("ts") or 0)
+            except (TypeError, ValueError):
+                ts = 0.0
+            if not q or ts < cutoff:
+                changed = True
+                continue
+            kept.append({"query": q, "ts": ts})
+        return kept, changed
+
+    def _load_disk_search_history(self) -> list[dict[str, Any]]:
+        if self._disk_search_history is not None:
+            pruned, changed = self._prune_history_items(self._disk_search_history, self.get_search_history_days())
+            if changed:
+                self._disk_search_history = pruned
+                self._save_disk_search_history(pruned)
+            return self._disk_search_history
+
+        items: list[dict[str, Any]] = []
+        if SEARCH_HISTORY_PATH.exists():
+            try:
+                raw = json.loads(SEARCH_HISTORY_PATH.read_text(encoding="utf-8-sig"))
+                if isinstance(raw, list):
+                    items = raw
+            except Exception:
+                items = []
+        pruned, changed = self._prune_history_items(items, self.get_search_history_days())
+        self._disk_search_history = pruned
+        if changed and SEARCH_HISTORY_PATH.exists():
+            self._save_disk_search_history(pruned)
+        return self._disk_search_history
+
+    def _save_disk_search_history(self, items: list[dict[str, Any]]) -> None:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        data = json.dumps(items, indent=2)
+        fd, tmp_name = tempfile.mkstemp(prefix=".search_history.", suffix=".tmp", dir=str(DATA_DIR))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, SEARCH_HISTORY_PATH)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def record_search_history(self, query: str) -> None:
+        q = query.strip()
+        if not q or len(q) > 500:
+            return
+        with self.lock:
+            if self.is_profile_locked():
+                return
+            mode = self.get_search_history_mode()
+            if mode == "off":
+                return
+            now = time.time()
+            q_lower = q.lower()
+            prof = self._get_unlocked_profile()
+            if prof is not None:
+                pid = prof["id"]
+                if mode == "ram":
+                    ram_list = [
+                        item for item in self._profile_ram_history.get(pid, [])
+                        if str(item.get("query") or "").strip().lower() != q_lower
+                    ]
+                    ram_list.insert(0, {"query": q, "ts": now})
+                    self._profile_ram_history[pid] = ram_list[:200]
+                    return
+                items, _ = self._prune_history_items(list(prof.get("search_history") or []), self.get_search_history_days())
+                updated = [
+                    item for item in items
+                    if str(item.get("query") or "").strip().lower() != q_lower
+                ]
+                updated.insert(0, {"query": q, "ts": now})
+                prof["search_history"] = updated[:500]
+                self._save_profiles_data()
+                return
+            if mode == "ram":
+                self._ram_search_history = [
+                    item for item in self._ram_search_history
+                    if str(item.get("query") or "").strip().lower() != q_lower
+                ]
+                self._ram_search_history.insert(0, {"query": q, "ts": now})
+                if len(self._ram_search_history) > 200:
+                    self._ram_search_history = self._ram_search_history[:200]
+                return
+            items = self._load_disk_search_history()
+            updated = [
+                item for item in items
+                if str(item.get("query") or "").strip().lower() != q_lower
+            ]
+            updated.insert(0, {"query": q, "ts": now})
+            if len(updated) > 500:
+                updated = updated[:500]
+            self._disk_search_history = updated
+            self._save_disk_search_history(updated)
+
+    def get_search_history(self, filter_q: str = "", limit: int = 20) -> dict[str, Any]:
+        with self.lock:
+            mode = self.get_search_history_mode()
+            days = self.get_search_history_days()
+            if mode == "off":
+                return {"mode": "off", "days": days, "items": []}
+            prof = self._get_unlocked_profile()
+            if prof is not None:
+                pid = prof["id"]
+                if mode == "ram":
+                    items = list(self._profile_ram_history.get(pid, []))
+                else:
+                    items, changed = self._prune_history_items(list(prof.get("search_history") or []), days)
+                    if changed:
+                        prof["search_history"] = items
+                        self._save_profiles_data()
+            else:
+                items = list(self._ram_search_history) if mode == "ram" else list(self._load_disk_search_history())
+            fq = filter_q.strip().lower()
+            if fq:
+                starts = [it for it in items if it["query"].lower().startswith(fq)]
+                contains = [it for it in items if fq in it["query"].lower() and not it["query"].lower().startswith(fq)]
+                items = starts + contains
+            lim = max(1, min(100, limit))
+            return {"mode": mode, "days": days, "items": items[:lim]}
+
+    def delete_search_history_item(self, query: str) -> dict[str, Any]:
+        q_lower = query.strip().lower()
+        with self.lock:
+            mode = self.get_search_history_mode()
+            prof = self._get_unlocked_profile()
+            if prof is not None:
+                pid = prof["id"]
+                if mode == "ram":
+                    self._profile_ram_history[pid] = [
+                        it for it in self._profile_ram_history.get(pid, []) if it["query"].lower() != q_lower
+                    ]
+                elif mode == "disk":
+                    prof["search_history"] = [
+                        it for it in (prof.get("search_history") or []) if str(it.get("query") or "").strip().lower() != q_lower
+                    ]
+                    self._save_profiles_data()
+                return self.get_search_history()
+            if mode == "ram":
+                self._ram_search_history = [
+                    it for it in self._ram_search_history if it["query"].lower() != q_lower
+                ]
+            elif mode == "disk":
+                items = self._load_disk_search_history()
+                updated = [it for it in items if it["query"].lower() != q_lower]
+                self._disk_search_history = updated
+                self._save_disk_search_history(updated)
+            return self.get_search_history()
+
+    def clear_search_history(self) -> dict[str, Any]:
+        with self.lock:
+            prof = self._get_unlocked_profile()
+            if prof is not None:
+                self._profile_ram_history[prof["id"]] = []
+                prof["search_history"] = []
+                self._save_profiles_data()
+                return {"ok": True, "mode": self.get_search_history_mode(), "days": self.get_search_history_days(), "items": []}
+            self._ram_search_history.clear()
+            self._disk_search_history = []
+            try:
+                if SEARCH_HISTORY_PATH.exists():
+                    SEARCH_HISTORY_PATH.unlink()
+            except OSError:
+                pass
+            return {"ok": True, "mode": self.get_search_history_mode(), "days": self.get_search_history_days(), "items": []}
+
+    def _load_bookmarks(self) -> list[dict[str, Any]]:
+        prof = self._get_unlocked_profile()
+        if prof is not None:
+            raw = prof.get("bookmarks")
+            if not isinstance(raw, list):
+                prof["bookmarks"] = []
+            return prof["bookmarks"]
+        if self._bookmarks_cache is not None:
+            return self._bookmarks_cache
+        items: list[dict[str, Any]] = []
+        if BOOKMARKS_PATH.exists():
+            try:
+                raw = json.loads(BOOKMARKS_PATH.read_text(encoding="utf-8-sig"))
+                if isinstance(raw, list):
+                    for it in raw:
+                        if not isinstance(it, dict):
+                            continue
+                        url = str(it.get("url") or "").strip()
+                        if not url:
+                            continue
+                        items.append(
+                            {
+                                "id": str(it.get("id") or f"bm-{len(items)+1}"),
+                                "url": url,
+                                "title": str(it.get("title") or url).strip() or url,
+                                "icon": str(it.get("icon") or "🌐").strip() or "🌐",
+                                "favorite": bool(it.get("favorite", False)),
+                                "created_at": float(it.get("created_at") or time.time()),
+                            }
+                        )
+            except Exception:
+                items = []
+        self._bookmarks_cache = items
+        return self._bookmarks_cache
+
+    def _save_bookmarks(self, items: list[dict[str, Any]]) -> None:
+        prof = self._get_unlocked_profile()
+        if prof is not None:
+            prof["bookmarks"] = items
+            self._save_profiles_data()
+            return
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        data = json.dumps(items, indent=2)
+        fd, tmp_name = tempfile.mkstemp(prefix=".bookmarks.", suffix=".tmp", dir=str(DATA_DIR))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, BOOKMARKS_PATH)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def get_bookmarks(self) -> dict[str, Any]:
+        with self.lock:
+            return {"items": list(self._load_bookmarks())}
+
+    def toggle_bookmark(self, url: str, title: str = "", icon: str = "🌐") -> dict[str, Any]:
+        clean_url = url.strip()
+        if not clean_url:
+            raise ValueError("Bookmark URL cannot be empty.")
+        clean_title = (title or clean_url).strip()[:120] or clean_url
+        clean_icon = (icon or "🌐").strip()[:8] or "🌐"
+        with self.lock:
+            items = list(self._load_bookmarks())
+            existing_idx = next((i for i, it in enumerate(items) if it["url"] == clean_url), -1)
+            if existing_idx >= 0:
+                removed = items.pop(existing_idx)
+                if self._get_unlocked_profile() is None:
+                    self._bookmarks_cache = items
+                self._save_bookmarks(items)
+                return {"bookmarked": False, "removed": removed, "items": items}
+            new_item = {
+                "id": f"bm-{int(time.time() * 1000)}-{len(items) + 1}",
+                "url": clean_url,
+                "title": clean_title,
+                "icon": clean_icon,
+                "favorite": False,
+                "created_at": time.time(),
+            }
+            items.insert(0, new_item)
+            if self._get_unlocked_profile() is None:
+                self._bookmarks_cache = items
+            self._save_bookmarks(items)
+            return {"bookmarked": True, "item": new_item, "items": items}
+
+    def update_bookmark(self, bookmark_id: str, title: str | None = None, favorite: bool | None = None) -> dict[str, Any]:
+        bid = bookmark_id.strip()
+        with self.lock:
+            items = list(self._load_bookmarks())
+            target = next((it for it in items if it["id"] == bid), None)
+            if not target:
+                raise ValueError("Bookmark not found.")
+            if title is not None:
+                clean_title = title.strip()[:120]
+                if clean_title:
+                    target["title"] = clean_title
+            if favorite is not None:
+                target["favorite"] = bool(favorite)
+            if self._get_unlocked_profile() is None:
+                self._bookmarks_cache = items
+            self._save_bookmarks(items)
+            return {"item": target, "items": items}
+
+    def delete_bookmark(self, bookmark_id: str) -> dict[str, Any]:
+        bid = bookmark_id.strip()
+        with self.lock:
+            items = [it for it in self._load_bookmarks() if it["id"] != bid]
+            if self._get_unlocked_profile() is None:
+                self._bookmarks_cache = items
+            self._save_bookmarks(items)
+            return {"items": items}
+
+    def _search_favorite_bookmarks(self, query: str) -> list[dict[str, Any]]:
+        if self.is_profile_locked():
+            return []
+        q_lower = query.strip().lower()
+        if not q_lower:
+            return []
+        show_all_favs = q_lower in ("favorites", "favorite", "starred", "bookmarks")
+        tokens = [t for t in re.split(r"\s+", q_lower) if t]
+        matches: list[dict[str, Any]] = []
+        with self.lock:
+            items = list(self._load_bookmarks())
+        for it in items:
+            if not it.get("favorite"):
+                continue
+            title_l = it["title"].lower()
+            url_l = it["url"].lower()
+            hay = f"{title_l} {url_l}"
+            if show_all_favs or q_lower in hay or (tokens and all(t in hay for t in tokens)):
+                matches.append(
+                    {
+                        "title": it["title"],
+                        "norm_title": f"__fav__{it['id']}",
+                        "url": it["url"],
+                        "snippet": f"Favorited bookmark · {it['url']}",
+                        "source_id": "favorites",
+                        "source_name": "⭐ Favorite",
+                        "source_type": "favorite",
+                        "priority": -1,
+                        "match_score": -1,
+                        "is_favorite": True,
+                    }
+                )
+        return matches
 
     def get_shortcut_exts(self) -> dict[str, str]:
         raw = self.config.get("shortcut_exts")
@@ -3259,6 +4626,8 @@ class DuckSearchApp:
 
     def update_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
+            active_prof = self._get_unlocked_profile()
+            guest_snapshot = {k: self.config.get(k) for k in PROFILE_SETTING_KEYS} if active_prof is not None else None
             # Validate inputs that can raise ValueError before mutating self.config or disk state
             validated_exts: dict[str, str] | None = None
             if "shortcut_exts" in payload and isinstance(payload["shortcut_exts"], dict):
@@ -3300,6 +4669,19 @@ class DuckSearchApp:
                     raise ValueError("Ollama URL must start with http:// or https://")
                 validated_ollama_url = candidate_url
 
+            validated_history_days: int | None = None
+            if "search_history_days" in payload:
+                days_val = self._safe_int(payload["search_history_days"], 7)
+                if days_val < 1 or days_val > 3650:
+                    raise ValueError("Search history retention days must be between 1 and 3650.")
+                validated_history_days = days_val
+
+            if active_prof is not None:
+                prof_settings = active_prof.get("settings") or {}
+                for k in PROFILE_SETTING_KEYS:
+                    if k in prof_settings:
+                        self.config[k] = prof_settings[k]
+
             old_kiwix_dir = self.config.get("kiwix_dir")
             old_enabled = [
                 s.get("filename")
@@ -3314,8 +4696,9 @@ class DuckSearchApp:
                 "reads_dir": DEFAULT_READS_DIR,
                 "maps_dir": DEFAULT_MAPS_DIR,
                 "audio_dir": DEFAULT_AUDIO_DIR,
+                "translator_dir": DEFAULT_TRANSLATOR_DIR,
             }
-            for key in ("kiwix_dir", "html_dir", "vids_dir", "reads_dir", "maps_dir", "audio_dir", "theme", "duplicate_label"):
+            for key in ("kiwix_dir", "html_dir", "vids_dir", "reads_dir", "maps_dir", "audio_dir", "translator_dir", "theme", "duplicate_label"):
                 if key in payload and isinstance(payload[key], str):
                     val = payload[key].strip()
                     if key == "theme" and val not in ("light", "dark"):
@@ -3374,6 +4757,9 @@ class DuckSearchApp:
             if "ollama_enabled" in payload:
                 self.config["ollama_enabled"] = bool(payload["ollama_enabled"])
 
+            if "translator_enabled" in payload:
+                self.config["translator_enabled"] = bool(payload["translator_enabled"])
+
             if validated_ollama_url is not None:
                 self.config["ollama_url"] = validated_ollama_url
 
@@ -3383,6 +4769,17 @@ class DuckSearchApp:
 
             if "ollama_math_mode" in payload and payload["ollama_math_mode"] in ("latex", "unicode"):
                 self.config["ollama_math_mode"] = payload["ollama_math_mode"]
+
+            if "search_history_mode" in payload and payload["search_history_mode"] in ("off", "ram", "disk"):
+                self.config["search_history_mode"] = payload["search_history_mode"]
+                if payload["search_history_mode"] == "off":
+                    if active_prof is not None:
+                        self._profile_ram_history.pop(active_prof["id"], None)
+                    else:
+                        self._ram_search_history.clear()
+
+            if validated_history_days is not None:
+                self.config["search_history_days"] = validated_history_days
 
             if "home_bg_color" in payload and isinstance(payload["home_bg_color"], str):
                 color_val = payload["home_bg_color"].strip()
@@ -3458,6 +4855,22 @@ class DuckSearchApp:
                         )
                 self.config["sources"] = cleaned
 
+            if active_prof is not None and guest_snapshot is not None:
+                settings = active_prof.setdefault("settings", {})
+                for k in PROFILE_SETTING_KEYS:
+                    if k in payload and k in self.config:
+                        settings[k] = self.config[k]
+                    if k in guest_snapshot:
+                        self.config[k] = guest_snapshot[k]
+                if validated_history_days is not None and self.get_search_history_mode() == "disk":
+                    raw_hist = active_prof.get("search_history")
+                    if isinstance(raw_hist, list):
+                        pruned, _ = self._prune_history_items(raw_hist, validated_history_days)
+                        active_prof["search_history"] = pruned
+                self._save_profiles_data()
+            elif validated_history_days is not None and self.get_search_history_mode() == "disk":
+                self._load_disk_search_history()
+
             self.sync_sources(save=False)
             self._save_config()
 
@@ -3473,6 +4886,16 @@ class DuckSearchApp:
 
         return self.get_public_state()
 
+    def _wallpaper_is_referenced(self, name: str) -> bool:
+        if not name:
+            return False
+        if self.config.get("home_wallpaper") == name:
+            return True
+        for p in self._load_profiles_data().get("profiles", []):
+            if (p.get("settings") or {}).get("home_wallpaper") == name:
+                return True
+        return False
+
     def set_home_wallpaper(self, filename: str, raw_bytes: bytes) -> dict[str, Any]:
         ext = Path(filename).suffix.lower()
         if ext not in ALLOWED_WALLPAPER_EXTS:
@@ -3484,15 +4907,26 @@ class DuckSearchApp:
 
         with self.lock:
             WALLPAPERS_DIR.mkdir(parents=True, exist_ok=True)
-            old_name = self.config.get("home_wallpaper", "")
+            prof = self._get_unlocked_profile()
+            if prof is not None:
+                settings = prof.setdefault("settings", {})
+                old_name = str(settings.get("home_wallpaper") or "")
+            else:
+                old_name = str(self.config.get("home_wallpaper") or "")
             new_name = f"wallpaper_{int(time.time() * 1000)}{ext}"
             target = WALLPAPERS_DIR / new_name
-            target.write_bytes(raw_bytes)
-            self.config["home_wallpaper"] = new_name
-            self.config["home_bg_mode"] = "image"
-            self._save_config()
+            self._atomic_write_bytes(target, raw_bytes)
+            if prof is not None:
+                settings = prof.setdefault("settings", {})
+                settings["home_wallpaper"] = new_name
+                settings["home_bg_mode"] = "image"
+                self._save_profiles_data()
+            else:
+                self.config["home_wallpaper"] = new_name
+                self.config["home_bg_mode"] = "image"
+                self._save_config()
 
-            if old_name and old_name != new_name:
+            if old_name and old_name != new_name and not self._wallpaper_is_referenced(old_name):
                 old_path = (WALLPAPERS_DIR / old_name).resolve()
                 try:
                     old_path.relative_to(WALLPAPERS_DIR.resolve())
@@ -3504,8 +4938,21 @@ class DuckSearchApp:
 
     def clear_home_wallpaper(self) -> dict[str, Any]:
         with self.lock:
-            old_name = self.config.get("home_wallpaper", "")
-            if old_name:
+            prof = self._get_unlocked_profile()
+            if prof is not None:
+                settings = prof.setdefault("settings", {})
+                old_name = str(settings.get("home_wallpaper") or "")
+                settings["home_wallpaper"] = ""
+                if settings.get("home_bg_mode") == "image":
+                    settings["home_bg_mode"] = "default"
+                self._save_profiles_data()
+            else:
+                old_name = str(self.config.get("home_wallpaper") or "")
+                self.config["home_wallpaper"] = ""
+                if self.config.get("home_bg_mode") == "image":
+                    self.config["home_bg_mode"] = "default"
+                self._save_config()
+            if old_name and not self._wallpaper_is_referenced(old_name):
                 old_path = (WALLPAPERS_DIR / old_name).resolve()
                 try:
                     old_path.relative_to(WALLPAPERS_DIR.resolve())
@@ -3513,10 +4960,6 @@ class DuckSearchApp:
                         old_path.unlink()
                 except (ValueError, OSError):
                     pass
-            self.config["home_wallpaper"] = ""
-            if self.config.get("home_bg_mode") == "image":
-                self.config["home_bg_mode"] = "default"
-            self._save_config()
             return self.get_public_state()
 
     def _match_score(self, query_norm: str, title_norm: str, extra_text: str = "") -> int:
@@ -4148,24 +5591,34 @@ class DuckSearchApp:
         prompt = "Give one short sentence explaining what a duck is."
 
         for model_name in installed[:max_models]:
-            payload = json.dumps(
-                {
+            def _open_gen(include_think: bool):
+                body_obj: dict[str, Any] = {
                     "model": model_name,
                     "prompt": prompt,
                     "stream": False,
-                    "think": False,
                     "options": {"num_predict": 40, "temperature": 0.2},
                 }
-            ).encode("utf-8")
-            req = urllib.request.Request(
-                f"{base_url}/api/generate",
-                data=payload,
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+                if include_think:
+                    body_obj["think"] = False
+                req = urllib.request.Request(
+                    f"{base_url}/api/generate",
+                    data=json.dumps(body_obj).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                return urllib.request.urlopen(req, timeout=60.0)
+
             try:
-                with urllib.request.urlopen(req, timeout=60.0) as resp:
-                    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                try:
+                    with _open_gen(include_think=True) as resp:
+                        data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                except urllib.error.HTTPError as exc:
+                    err_body = exc.read().decode("utf-8", errors="ignore")
+                    if exc.code == 400 and "think" in err_body.lower():
+                        with _open_gen(include_think=False) as resp:
+                            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    else:
+                        raise
                 eval_count = int(data.get("eval_count") or 0)
                 eval_ns = float(data.get("eval_duration") or 0)
                 load_ns = float(data.get("load_duration") or 0)
@@ -4191,8 +5644,12 @@ class DuckSearchApp:
 
         if results:
             results.sort(key=lambda r: -float(r.get("tokens_per_sec") or 0))
-            cache["local_benchmarks"] = local_bench
-            self._save_advisor_cache(cache)
+            with self.lock:
+                latest_cache = self._load_advisor_cache()
+                merged_bench = dict(latest_cache.get("local_benchmarks") or {})
+                merged_bench.update(local_bench)
+                latest_cache["local_benchmarks"] = merged_bench
+                self._save_advisor_cache(latest_cache)
 
         return {
             "ok": bool(results),
@@ -4308,14 +5765,16 @@ class DuckSearchApp:
             }
 
         now_str = time.strftime("%Y-%m-%d %H:%M")
-        new_cache = {
-            "last_updated": now_str,
-            "source": "live",
-            "ollama_models": ollama_items,
-            "kiwix_archives": kiwix_items,
-            "local_benchmarks": cache.get("local_benchmarks") or {},
-        }
-        self._save_advisor_cache(new_cache)
+        with self.lock:
+            latest_cache = self._load_advisor_cache()
+            new_cache = {
+                "last_updated": now_str,
+                "source": "live",
+                "ollama_models": ollama_items,
+                "kiwix_archives": kiwix_items,
+                "local_benchmarks": latest_cache.get("local_benchmarks") or {},
+            }
+            self._save_advisor_cache(new_cache)
         return {
             "ok": True,
             "kiwix_updated": kiwix_ok,
@@ -4530,6 +5989,7 @@ class DuckSearchApp:
         if not query:
             return {"query": "", "results": [], "elapsed_ms": 0, "total_raw": 0, "total_grouped": 0}
 
+        self.record_search_history(query)
         self._maybe_refresh_kiwix_catalog()
         with self.lock:
             sources = [dict(s) for s in self.config.get("sources", []) if s.get("enabled", True)]
@@ -4574,6 +6034,10 @@ class DuckSearchApp:
 
         # Rank groups: best match quality first, then hierarchy priority breaks ties
         grouped_output.sort(key=lambda r: (r["match_score"], r["priority"], r["title"].lower()))
+
+        fav_results = self._search_favorite_bookmarks(query)
+        if fav_results:
+            grouped_output = fav_results + grouped_output
 
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         return {
@@ -4927,7 +6391,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _serve_file(self, base_dir: Path, rel_path: str) -> None:
+    def _serve_file(self, base_dir: Path, rel_path: str, sandbox: bool = False) -> None:
         try:
             base_resolved = base_dir.resolve()
             target = (base_dir / rel_path).resolve()
@@ -4958,6 +6422,9 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
         ctype, _ = mimetypes.guess_type(str(target))
         self.send_response(200)
         self.send_header("Content-Type", ctype or "application/octet-stream")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if sandbox:
+            self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         try:
@@ -5151,22 +6618,56 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                 return
             bucket, filename = parts
             vids_dir = APP.ensure_vids_dirs()
+            media_exts = VIDEO_EXTS | THUMB_EXTS
             if bucket == "_root":
-                self._serve_media_range(vids_dir, filename)
+                self._serve_media_range(vids_dir, filename, allowed_exts=media_exts)
                 return
             folder_map = APP.get_ducktube_folder_map()
             if bucket in folder_map:
-                self._serve_media_range(folder_map[bucket], filename)
+                self._serve_media_range(folder_map[bucket], filename, allowed_exts=media_exts)
                 return
             if bucket in DUCKTUBE_RESOLUTIONS:
-                self._serve_media_range(vids_dir / bucket, filename)
+                self._serve_media_range(vids_dir / bucket, filename, allowed_exts=media_exts)
                 return
             self.send_error(404, "Not found")
+            return
+        if path in (
+            "/api/rescan", "/api/storage", "/api/libreoffice/status",
+            "/api/config", "/api/history", "/api/bookmarks",
+            "/api/profiles", "/api/apps/engagement", "/api/mail",
+        ) and self._is_blocked_html_referer():
+            self._send_json({"error": "Forbidden from this origin."}, status=403)
+            return
+        if path in ("/api/history", "/api/bookmarks", "/api/mail", "/api/rescan") and APP.is_profile_locked():
+            self._send_json({"error": "Profile is locked. Unlock your profile or continue as Guest.", "locked": True}, status=423)
             return
         if path == "/api/ducktube":
             qs = urllib.parse.parse_qs(parsed.query)
             q = qs.get("q", [""])[0]
             self._send_json(APP.discover_videos(q))
+            return
+        if path == "/api/rescan":
+            self._send_json(APP.rescan_library())
+            return
+        if path == "/api/lucky":
+            self._send_json(APP.pick_lucky_item())
+            return
+        if path == "/api/storage":
+            self._send_json(APP.get_storage_breakdown())
+            return
+        if path == "/api/libreoffice/status":
+            self._send_json(APP.get_libreoffice_status())
+            return
+        if path == "/api/translator/status":
+            self._send_json(APP.get_translator_status())
+            return
+        if path == "/api/translator/registry.json":
+            self._send_json(APP.get_translator_registry())
+            return
+        if path.startswith("/translator-assets/"):
+            rel = urllib.parse.unquote(path[len("/translator-assets/") :])
+            tdir = APP.get_translator_dir(create=False)
+            self._serve_file(tdir, rel)
             return
         if path.startswith("/static/"):
             rel = urllib.parse.unquote(path[len("/static/") :])
@@ -5176,10 +6677,14 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             rel = urllib.parse.unquote(path[len("/wallpapers/") :])
             self._serve_file(WALLPAPERS_DIR, rel)
             return
+        if path.startswith("/profile-avatars/"):
+            rel = urllib.parse.unquote(path[len("/profile-avatars/") :])
+            self._serve_file(PROFILE_AVATARS_DIR, rel)
+            return
         if path.startswith("/html/"):
             rel = urllib.parse.unquote(path[len("/html/") :])
             html_dir = resolve_dir(APP.config["html_dir"])
-            self._serve_file(html_dir, rel)
+            self._serve_file(html_dir, rel, sandbox=True)
             return
         if path == "/api/health":
             self._send_json({"app": "offline-mallards", "ok": True})
@@ -5204,6 +6709,32 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             q = qs.get("q", [""])[0]
             self._send_json(APP.search(q))
+            return
+        if path == "/api/history":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = qs.get("q", [""])[0]
+            try:
+                limit = int(qs.get("limit", ["20"])[0])
+            except ValueError:
+                limit = 20
+            self._send_json(APP.get_search_history(q, limit))
+            return
+        if path == "/api/bookmarks":
+            self._send_json(APP.get_bookmarks())
+            return
+        if path == "/api/profiles":
+            self._send_json(APP.get_profiles_state())
+            return
+        if path == "/api/apps/engagement":
+            qs = urllib.parse.parse_qs(parsed.query)
+            app_name = qs.get("app", [""])[0]
+            try:
+                self._send_json(APP.get_app_engagement(app_name))
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+        if path == "/api/mail":
+            self._send_json(APP.get_duckmail())
             return
         if path == "/api/resolve":
             qs = urllib.parse.parse_qs(parsed.query)
@@ -5276,12 +6807,132 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             ref_path = parsed_ref.path
         except Exception:
             return True
-        return ref_path.startswith(("/html/", "/reads/", "/audio/", "/media/", "/wallpapers/"))
+        return ref_path.startswith(("/html/", "/reads/", "/audio/", "/media/", "/wallpapers/", "/profile-avatars/"))
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path in ("/api/config", "/api/wallpaper", "/api/ai/chat", "/api/pick-folder", "/api/maps/pins", "/api/autocorrect/ignore", "/api/advisor/update", "/api/advisor/recommend", "/api/advisor/benchmark") and self._is_blocked_html_referer():
+        if parsed.path in (
+            "/api/config", "/api/wallpaper", "/api/ai/chat", "/api/pick-folder", "/api/maps/pins",
+            "/api/autocorrect/ignore", "/api/advisor/update", "/api/advisor/recommend", "/api/advisor/benchmark",
+            "/api/translator/download", "/api/translator/delete", "/api/libreoffice/launch",
+            "/api/history", "/api/history/delete", "/api/history/clear",
+            "/api/bookmarks/toggle", "/api/bookmarks/update", "/api/bookmarks/delete",
+            "/api/profiles/create", "/api/profiles/unlock", "/api/profiles/lock", "/api/profiles/guest",
+            "/api/profiles/update", "/api/profiles/avatar", "/api/profiles/app-login",
+            "/api/apps/engagement", "/api/mail/send", "/api/mail/read", "/api/mail/delete",
+        ) and self._is_blocked_html_referer():
             self._send_json({"error": "Forbidden from this origin."}, status=403)
+            return
+
+        if parsed.path not in (
+            "/api/profiles/unlock", "/api/profiles/guest", "/api/profiles/create", "/api/profiles/app-login",
+        ) and APP.is_profile_locked():
+            self._send_json({"error": "Profile is locked. Unlock your profile or continue as Guest.", "locked": True}, status=423)
+            return
+
+        if parsed.path in (
+            "/api/profiles/create", "/api/profiles/unlock", "/api/profiles/lock", "/api/profiles/guest",
+            "/api/profiles/update", "/api/profiles/avatar", "/api/profiles/app-login",
+            "/api/apps/engagement", "/api/mail/send", "/api/mail/read", "/api/mail/delete",
+        ):
+            max_len = 4 * 1024 * 1024 if parsed.path == "/api/profiles/avatar" else MAX_JSON_BODY_BYTES
+            length = self._read_content_length(max_len)
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "Invalid JSON"}, status=400)
+                return
+            if not isinstance(payload, dict):
+                payload = {}
+            try:
+                if parsed.path == "/api/profiles/create":
+                    self._send_json(APP.create_profile(payload))
+                elif parsed.path == "/api/profiles/unlock":
+                    self._send_json(APP.unlock_profile(payload))
+                elif parsed.path == "/api/profiles/lock":
+                    self._send_json(APP.lock_profile())
+                elif parsed.path == "/api/profiles/guest":
+                    self._send_json(APP.switch_to_guest())
+                elif parsed.path == "/api/profiles/update":
+                    self._send_json(APP.update_profile(payload))
+                elif parsed.path == "/api/profiles/avatar":
+                    self._send_json(APP.save_profile_avatar_data_url(str(payload.get("data_url") or "")))
+                elif parsed.path == "/api/profiles/app-login":
+                    self._send_json(APP.app_login(payload))
+                elif parsed.path == "/api/apps/engagement":
+                    self._send_json(APP.toggle_app_engagement(payload))
+                elif parsed.path == "/api/mail/send":
+                    self._send_json(APP.send_duckmail(payload))
+                elif parsed.path == "/api/mail/read":
+                    self._send_json(APP.mark_duckmail_read(str(payload.get("id") or "")))
+                elif parsed.path == "/api/mail/delete":
+                    self._send_json(APP.delete_duckmail(str(payload.get("id") or "")))
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=500)
+            return
+
+        if parsed.path == "/api/libreoffice/launch":
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                payload = {}
+            mode = str(payload.get("mode") or "writer").strip() if isinstance(payload, dict) else "writer"
+            res = APP.launch_libreoffice(mode)
+            err_status = 404 if res.get("not_installed") else 500
+            self._send_json(res, status=200 if res.get("ok") else err_status)
+            return
+
+        if parsed.path == "/api/translator/download":
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "Invalid JSON"}, status=400)
+                return
+            lang = str(payload.get("lang") or "").strip() if isinstance(payload, dict) else ""
+            if not lang:
+                self._send_json({"error": "Missing 'lang' parameter"}, status=400)
+                return
+            try:
+                self._send_json(APP.download_translator_pack(lang))
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"Download failed: {exc}"}, status=500)
+            return
+
+        if parsed.path == "/api/translator/delete":
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "Invalid JSON"}, status=400)
+                return
+            lang = str(payload.get("lang") or "").strip() if isinstance(payload, dict) else ""
+            if not lang:
+                self._send_json({"error": "Missing 'lang' parameter"}, status=400)
+                return
+            try:
+                self._send_json(APP.delete_translator_pack(lang))
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"Delete failed: {exc}"}, status=500)
             return
 
         if parsed.path == "/api/advisor/benchmark":
@@ -5355,6 +7006,104 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, status=400)
                 return
             self._send_json(state)
+            return
+
+        if parsed.path == "/api/history":
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "Invalid JSON"}, status=400)
+                return
+            q = str(payload.get("query") or "").strip() if isinstance(payload, dict) else ""
+            if q:
+                APP.record_search_history(q)
+            self._send_json(APP.get_search_history())
+            return
+
+        if parsed.path == "/api/history/delete":
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "Invalid JSON"}, status=400)
+                return
+            q = str(payload.get("query") or "").strip() if isinstance(payload, dict) else ""
+            self._send_json(APP.delete_search_history_item(q))
+            return
+
+        if parsed.path == "/api/history/clear":
+            self._send_json(APP.clear_search_history())
+            return
+
+        if parsed.path == "/api/bookmarks/toggle":
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "Invalid JSON"}, status=400)
+                return
+            if not isinstance(payload, dict):
+                self._send_json({"error": "JSON body must be an object"}, status=400)
+                return
+            try:
+                res = APP.toggle_bookmark(
+                    str(payload.get("url") or ""),
+                    str(payload.get("title") or ""),
+                    str(payload.get("icon") or "🌐"),
+                )
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=400)
+                return
+            self._send_json(res)
+            return
+
+        if parsed.path == "/api/bookmarks/update":
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "Invalid JSON"}, status=400)
+                return
+            if not isinstance(payload, dict):
+                self._send_json({"error": "JSON body must be an object"}, status=400)
+                return
+            try:
+                res = APP.update_bookmark(
+                    str(payload.get("id") or ""),
+                    payload.get("title") if isinstance(payload.get("title"), str) else None,
+                    payload.get("favorite") if "favorite" in payload else None,
+                )
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=400)
+                return
+            self._send_json(res)
+            return
+
+        if parsed.path == "/api/bookmarks/delete":
+            length = self._read_content_length(MAX_JSON_BODY_BYTES)
+            if length is None:
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "Invalid JSON"}, status=400)
+                return
+            bid = str(payload.get("id") or "") if isinstance(payload, dict) else ""
+            self._send_json(APP.delete_bookmark(bid))
             return
 
         if parsed.path == "/api/wallpaper":
@@ -5663,6 +7412,9 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        if APP.is_profile_locked():
+            self._send_json({"error": "Profile is locked. Unlock your profile or continue as Guest.", "locked": True}, status=423)
+            return
         if parsed.path == "/api/wallpaper":
             if self._is_blocked_html_referer():
                 self._send_json({"error": "Forbidden from local HTML app."}, status=403)

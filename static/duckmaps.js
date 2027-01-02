@@ -666,12 +666,34 @@
     } catch (_) {}
   }
 
+  let dmLibFilter = "all";
+  function syncPinEngageButtons() {
+    const likeBtn = document.getElementById("dmPopLikeBtn");
+    const saveBtn = document.getElementById("dmPopSaveBtn");
+    if (!selectedPinId || !window.MallardsAppAccount) return;
+    const liked = window.MallardsAppAccount.isLiked(selectedPinId);
+    const saved = window.MallardsAppAccount.isSaved(selectedPinId);
+    if (likeBtn) {
+      likeBtn.classList.toggle("active", liked);
+      likeBtn.innerHTML = `👍 <span>${liked ? "Liked" : "Like"}</span>`;
+    }
+    if (saveBtn) {
+      saveBtn.classList.toggle("active", saved);
+      saveBtn.innerHTML = `🔖 <span>${saved ? "Saved" : "Save"}</span>`;
+    }
+  }
+
   function renderPinList() {
-    if (!pins.length) {
-      dmPinList.innerHTML = `<div class="dm-empty-list">No pins saved yet.<br>Click <strong>+ Drop Pin Mode</strong> or right-click anywhere on the map to add one.</div>`;
+    let list = pins;
+    if (window.MallardsAppAccount) {
+      if (dmLibFilter === "liked") list = list.filter((p) => window.MallardsAppAccount.isLiked(p.id));
+      else if (dmLibFilter === "saved") list = list.filter((p) => window.MallardsAppAccount.isSaved(p.id));
+    }
+    if (!list.length) {
+      dmPinList.innerHTML = `<div class="dm-empty-list">${pins.length ? "No matching pins in this filter." : "No pins saved yet.<br>Click <strong>+ Drop Pin Mode</strong> or right-click anywhere on the map to add one."}</div>`;
       return;
     }
-    dmPinList.innerHTML = pins
+    dmPinList.innerHTML = list
       .map((p) => {
         const isSel = p.id === selectedPinId;
         return `
@@ -708,6 +730,7 @@
     selectedPinId = pin.id;
     dmPopDot.style.background = pin.color || "#2563eb";
     dmPopName.textContent = pin.name;
+    syncPinEngageButtons();
     dmPopCoords.textContent = `${Number(pin.lat).toFixed(5)}, ${Number(pin.lon).toFixed(5)}`;
     dmPopNote.textContent = pin.note || "";
     dmPopNote.classList.toggle("hidden", !pin.note);
@@ -1052,6 +1075,35 @@
   async function init() {
     resizeCanvas();
     await initTheme();
+    document.querySelectorAll("[data-dm-lib]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        dmLibFilter = btn.getAttribute("data-dm-lib") || "all";
+        document.querySelectorAll("[data-dm-lib]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderPinList();
+      });
+    });
+    document.getElementById("dmPopLikeBtn")?.addEventListener("click", async () => {
+      if (!selectedPinId || !window.MallardsAppAccount) return;
+      await window.MallardsAppAccount.toggle("like", selectedPinId);
+      syncPinEngageButtons();
+      renderPinList();
+    });
+    document.getElementById("dmPopSaveBtn")?.addEventListener("click", async () => {
+      if (!selectedPinId || !window.MallardsAppAccount) return;
+      await window.MallardsAppAccount.toggle("save", selectedPinId);
+      syncPinEngageButtons();
+      renderPinList();
+    });
+    if (window.MallardsAppAccount) {
+      await window.MallardsAppAccount.init({
+        appName: "duckmaps",
+        appLabel: "DuckMaps",
+        onChange: () => {
+          syncPinEngageButtons();
+          renderPinList();
+        },
+      });
+    }
     await Promise.all([loadMaps(), loadPins()]);
 
     const params = new URLSearchParams(window.location.search);

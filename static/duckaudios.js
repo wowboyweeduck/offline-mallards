@@ -108,9 +108,12 @@
   }
 
   function escapeHtml(text) {
-    const div = document.createElement("div");
-    div.textContent = text == null ? "" : String(text);
-    return div.innerHTML;
+    return String(text == null ? "" : text)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function refreshThemeColors() {
@@ -185,6 +188,7 @@
     tnSeekBar.value = "0";
     document.title = "DuckAudios — Offline Mallards";
     stopVisualizerLoop();
+    syncAudioEngageButtons();
   }
 
   function ensureVisualizer() {
@@ -369,10 +373,31 @@
     }
   }
 
+  let tnLibFilter = "all";
+  function syncAudioEngageButtons() {
+    const likeBtn = $("tnLikeBtn");
+    const saveBtn = $("tnSaveBtn");
+    if (!window.MallardsAppAccount) return;
+    const liked = currentTrackId ? window.MallardsAppAccount.isLiked(currentTrackId) : false;
+    const saved = currentTrackId ? window.MallardsAppAccount.isSaved(currentTrackId) : false;
+    if (likeBtn) {
+      likeBtn.classList.toggle("active", liked);
+      likeBtn.innerHTML = `👍 <span>${liked ? "Liked" : "Like"}</span>`;
+    }
+    if (saveBtn) {
+      saveBtn.classList.toggle("active", saved);
+      saveBtn.innerHTML = `🔖 <span>${saved ? "Saved" : "Save"}</span>`;
+    }
+  }
+
   function applyFilters() {
     visibleTracks = allTracks.filter((t) => {
       if (activeCategory !== "all" && t.category !== activeCategory) return false;
       if (activeAlbum !== "all" && t.album !== activeAlbum) return false;
+      if (window.MallardsAppAccount) {
+        if (tnLibFilter === "liked" && !window.MallardsAppAccount.isLiked(t.id)) return false;
+        if (tnLibFilter === "saved" && !window.MallardsAppAccount.isSaved(t.id)) return false;
+      }
       return true;
     });
     const hasQueue = visibleTracks.length > 0;
@@ -447,9 +472,14 @@
       tnAlbumGrid.classList.add("hidden");
       return;
     }
-    const sourceTracks = activeCategory === "all"
+    let sourceTracks = activeCategory === "all"
       ? allTracks
       : allTracks.filter((t) => t.category === activeCategory);
+    if (tnLibFilter === "liked" && window.MallardsAppAccount) {
+      sourceTracks = sourceTracks.filter((t) => window.MallardsAppAccount.isLiked(t.id));
+    } else if (tnLibFilter === "saved" && window.MallardsAppAccount) {
+      sourceTracks = sourceTracks.filter((t) => window.MallardsAppAccount.isSaved(t.id));
+    }
     if (!sourceTracks.length) {
       tnAlbumGrid.innerHTML = "";
       tnAlbumGrid.classList.add("hidden");
@@ -557,6 +587,7 @@
       safePlay();
     }
     syncActiveTrackRow();
+    syncAudioEngageButtons();
   }
 
   function getQueue() {
@@ -656,6 +687,7 @@
         tnAudio.src = allTracks[0].url;
         tnNowStatus.textContent = "Ready to play";
         syncActiveTrackRow();
+        syncAudioEngageButtons();
       }
     } catch (err) {
       if (reqId !== libraryReqId) return;
@@ -699,6 +731,8 @@
     tnSearchInput.value = "";
     activeCategory = "all";
     activeAlbum = "all";
+    tnLibFilter = "all";
+    document.querySelectorAll("[data-tn-lib]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-tn-lib") === "all"));
     if (tnAlbumSelect) tnAlbumSelect.value = "all";
     loadLibrary("");
   });
@@ -732,7 +766,12 @@
     applyFilters();
   });
 
-  tnTabLibrary.addEventListener("click", () => setView("tracks"));
+  tnTabLibrary.addEventListener("click", () => {
+    tnLibFilter = "all";
+    document.querySelectorAll("[data-tn-lib]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-tn-lib") === "all"));
+    applyFilters();
+    setView("tracks");
+  });
   tnTabAlbums.addEventListener("click", () => setView("albums"));
 
   tnPlayAllBtn.addEventListener("click", () => {
@@ -835,6 +874,7 @@
     }
     tnArtwork.classList.remove("playing");
     syncActiveTrackRow();
+    syncAudioEngageButtons();
   });
 
   tnAudio.addEventListener("error", () => {
@@ -845,6 +885,7 @@
     tnArtwork.classList.remove("playing");
     stopVisualizerLoop();
     syncActiveTrackRow();
+    syncAudioEngageButtons();
   });
 
   tnAudio.addEventListener("ended", () => playNext(true));
@@ -893,5 +934,43 @@
   initTheme();
   initVolume();
   drawVisualizerIdle();
+  document.querySelectorAll("[data-tn-lib]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.getAttribute("data-tn-lib") || "all";
+      tnLibFilter = tnLibFilter === mode ? "all" : mode;
+      document.querySelectorAll("[data-tn-lib]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-tn-lib") === tnLibFilter));
+      applyFilters();
+      if (activeView !== "tracks") {
+        setView("tracks");
+      } else {
+        renderTrackList();
+      }
+    });
+  });
+  $("tnLikeBtn")?.addEventListener("click", async () => {
+    if (!currentTrackId || !window.MallardsAppAccount) return;
+    await window.MallardsAppAccount.toggle("like", currentTrackId);
+    syncAudioEngageButtons();
+    applyFilters();
+    renderTrackList();
+  });
+  $("tnSaveBtn")?.addEventListener("click", async () => {
+    if (!currentTrackId || !window.MallardsAppAccount) return;
+    await window.MallardsAppAccount.toggle("save", currentTrackId);
+    syncAudioEngageButtons();
+    applyFilters();
+    renderTrackList();
+  });
+  if (window.MallardsAppAccount) {
+    window.MallardsAppAccount.init({
+      appName: "duckaudios",
+      appLabel: "DuckAudios",
+      onChange: () => {
+        syncAudioEngageButtons();
+        applyFilters();
+        renderTrackList();
+      },
+    });
+  }
   loadLibrary();
 })();

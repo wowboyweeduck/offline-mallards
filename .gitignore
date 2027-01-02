@@ -1,7 +1,18 @@
-# Local configuration (contains your machine-specific paths and preferences)
+# Local configuration and personal user data (never commit to GitHub)
 config.json
+profiles.json
+duckmail.json
+bookmarks.json
+search_history.json
+maps_pins.json
+autocorrect_ignored.json
+advisor_cache.json
+.running_port
 server.log
 wallpapers/
+profile_avatars/
+translator/
+maps/
 
 # Huge offline archives and media
 *.zim

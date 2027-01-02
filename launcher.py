@@ -7,6 +7,7 @@ Starts the local HTTP server, opens the user's browser, and shows a system tray 
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -28,7 +29,56 @@ if sys.stderr is None:
     _DEVNULL_HANDLES.append(_fh)
     sys.stderr = _fh
 
-import server as om_server
+def _resolve_data_dir_early() -> Path:
+    env_dir = os.environ.get("OFFLINE_MALLARDS_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        return Path.home() / "Documents" / "OfflineMallards"
+    return Path(__file__).resolve().parent
+
+
+def _probe_health_early(port: int, timeout: float = 0.5) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as resp:
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            return isinstance(data, dict) and data.get("app") == "offline-mallards"
+    except Exception:
+        return False
+
+
+def _find_existing_instance_port_early() -> int | None:
+    data_dir = _resolve_data_dir_early()
+    candidates: list[int] = []
+    pf = data_dir / ".running_port"
+    if pf.is_file():
+        try:
+            p = int(pf.read_text(encoding="utf-8").strip())
+            if 1 <= p <= 65535:
+                candidates.append(p)
+        except Exception:
+            pass
+    preferred_port = 8080
+    cfg_path = data_dir / "config.json"
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+            p = int(cfg.get("port", 8080))
+            if 1 <= p <= 65535:
+                preferred_port = p
+        except Exception:
+            pass
+    if preferred_port not in candidates:
+        candidates.append(preferred_port)
+    for port in candidates:
+        if _probe_health_early(port, timeout=0.5):
+            return port
+    return None
+
+
+om_server = None
 
 
 def _open_data_folder(folder: Path) -> None:
@@ -189,6 +239,16 @@ def _run_without_tray(httpd: om_server.ThreadingHTTPServer, url: str, port: int)
 
 
 def main() -> None:
+    global om_server
+    # Check for an already-running instance BEFORE importing server (which instantiates DuckSearchApp).
+    existing_early = _find_existing_instance_port_early()
+    if existing_early is not None:
+        webbrowser.open(f"http://127.0.0.1:{existing_early}")
+        return
+
+    import server as _srv
+    om_server = _srv
+
     try:
         preferred_port = int(om_server.APP.config.get("port", 8080))
         if not (1 <= preferred_port <= 65535):

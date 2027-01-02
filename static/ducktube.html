@@ -65,6 +65,8 @@
               <div id="dtQualityMenu" class="dt-quality-menu hidden" role="menu"></div>
             </div>
             <span id="dtWatchSize" class="dt-muted"></span>
+            <button type="button" id="dtLikeBtn" class="ma-engage-btn" title="Like video">👍 <span>Like</span></button>
+            <button type="button" id="dtSaveBtn" class="ma-engage-btn" title="Save video">🔖 <span>Save</span></button>
           </div>
           <p id="dtWatchFile" class="dt-watch-file"></p>
         </div>
@@ -77,6 +79,11 @@
 
     <!-- Grid View -->
     <section id="dtGridView" class="dt-grid-view">
+      <div id="dtLibraryFilterBar" class="ma-pill-bar" style="margin-bottom:12px;">
+        <button type="button" class="ma-filter-pill active" data-dt-lib="all">All Videos</button>
+        <button type="button" class="ma-filter-pill" data-dt-lib="liked">👍 Liked</button>
+        <button type="button" class="ma-filter-pill" data-dt-lib="saved">🔖 Saved</button>
+      </div>
       <div id="dtVideoGrid" class="dt-video-grid"></div>
       <div id="dtEmptyState" class="dt-empty-state hidden">
         <h2>No videos yet</h2>
@@ -87,6 +94,7 @@
     </section>
   </main>
 
+  <script src="/static/app_account.js"></script>
   <script src="/static/ducktube.js"></script>
 </body>
 </html>

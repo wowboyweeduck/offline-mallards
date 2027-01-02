@@ -2,7 +2,7 @@
 ; Compile with: iscc packaging\installer.iss
 
 #define MyAppName "Offline Mallards"
-#define MyAppVersion "2.4.2"
+#define MyAppVersion "3.0.0"
 #define MyAppPublisher "Offline Mallards"
 #define MyAppURL "https://github.com/wowboyweeduck/offline-mallards"
 #define MyAppExeName "OfflineMallards.exe"

@@ -120,8 +120,32 @@
 
   function getFilteredVideos() {
     if (!dtData) return [];
-    if (activeResFilter === "all") return dtData.videos;
-    return dtData.videos.filter((v) => v.available_resolutions.includes(activeResFilter));
+    let list = dtData.videos;
+    if (activeResFilter !== "all") {
+      list = list.filter((v) => v.available_resolutions.includes(activeResFilter));
+    }
+    if (window.MallardsAppAccount) {
+      if (dtLibFilter === "liked") list = list.filter((v) => window.MallardsAppAccount.isLiked(v.id));
+      else if (dtLibFilter === "saved") list = list.filter((v) => window.MallardsAppAccount.isSaved(v.id));
+    }
+    return list;
+  }
+
+  let dtLibFilter = "all";
+  function syncWatchEngageButtons() {
+    const likeBtn = document.getElementById("dtLikeBtn");
+    const saveBtn = document.getElementById("dtSaveBtn");
+    if (!currentVideo || !window.MallardsAppAccount) return;
+    const liked = window.MallardsAppAccount.isLiked(currentVideo.id);
+    const saved = window.MallardsAppAccount.isSaved(currentVideo.id);
+    if (likeBtn) {
+      likeBtn.classList.toggle("active", liked);
+      likeBtn.innerHTML = `${liked ? "👍" : "👍"} <span>${liked ? "Liked" : "Like"}</span>`;
+    }
+    if (saveBtn) {
+      saveBtn.classList.toggle("active", saved);
+      saveBtn.innerHTML = `${saved ? "🔖" : "🔖"} <span>${saved ? "Saved" : "Save"}</span>`;
+    }
   }
 
   function renderGrid() {
@@ -297,6 +321,7 @@
     renderQualityButtons(video);
     switchQuality(chosen, false);
     renderUpNext();
+    syncWatchEngageButtons();
     const qs = new URLSearchParams();
     const q = dtSearchInput.value.trim();
     if (q) qs.set("q", q);
@@ -372,6 +397,8 @@
     e.preventDefault();
     dtSearchInput.value = "";
     activeResFilter = "all";
+    dtLibFilter = "all";
+    document.querySelectorAll("[data-dt-lib]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-dt-lib") === "all"));
     closeWatch();
     loadVideos("");
   });
@@ -438,6 +465,48 @@
     const q = params.get("q") || "";
     const vidId = params.get("v") || "";
     if (q) dtSearchInput.value = q;
+
+    document.querySelectorAll("[data-dt-lib]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        dtLibFilter = btn.getAttribute("data-dt-lib") || "all";
+        document.querySelectorAll("[data-dt-lib]").forEach((b) => b.classList.toggle("active", b === btn));
+        if (dtData) {
+          renderGrid();
+          if (currentVideo) renderUpNext();
+        }
+      });
+    });
+    document.getElementById("dtLikeBtn")?.addEventListener("click", async () => {
+      if (!currentVideo || !window.MallardsAppAccount) return;
+      await window.MallardsAppAccount.toggle("like", currentVideo.id);
+      syncWatchEngageButtons();
+      if (dtData) {
+        renderGrid();
+        renderUpNext();
+      }
+    });
+    document.getElementById("dtSaveBtn")?.addEventListener("click", async () => {
+      if (!currentVideo || !window.MallardsAppAccount) return;
+      await window.MallardsAppAccount.toggle("save", currentVideo.id);
+      syncWatchEngageButtons();
+      if (dtData) {
+        renderGrid();
+        renderUpNext();
+      }
+    });
+    if (window.MallardsAppAccount) {
+      await window.MallardsAppAccount.init({
+        appName: "ducktube",
+        appLabel: "DuckTube",
+        onChange: () => {
+          syncWatchEngageButtons();
+          if (dtData) {
+            renderGrid();
+            if (currentVideo) renderUpNext();
+          }
+        },
+      });
+    }
 
     await loadVideos(q);
     if (vidId && dtData) {

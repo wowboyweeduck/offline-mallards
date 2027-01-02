@@ -244,11 +244,32 @@
     }
   }
 
+  let lrLibFilter = "all";
+  function syncReadsEngageButtons() {
+    const likeBtn = document.getElementById("lrLikeBtn");
+    const saveBtn = document.getElementById("lrSaveBtn");
+    if (!currentItem || !window.MallardsAppAccount) return;
+    const liked = window.MallardsAppAccount.isLiked(currentItem.id);
+    const saved = window.MallardsAppAccount.isSaved(currentItem.id);
+    if (likeBtn) {
+      likeBtn.classList.toggle("active", liked);
+      likeBtn.innerHTML = `👍 <span>${liked ? "Liked" : "Like"}</span>`;
+    }
+    if (saveBtn) {
+      saveBtn.classList.toggle("active", saved);
+      saveBtn.innerHTML = `🔖 <span>${saved ? "Saved" : "Save"}</span>`;
+    }
+  }
+
   function getFilteredItems() {
     if (!lrData) return [];
     return lrData.items.filter((it) => {
       if (activeCatFilter !== "all" && it.category !== activeCatFilter) return false;
       if (activeShelfFilter !== "all" && it.shelf !== activeShelfFilter) return false;
+      if (window.MallardsAppAccount) {
+        if (lrLibFilter === "liked" && !window.MallardsAppAccount.isLiked(it.id)) return false;
+        if (lrLibFilter === "saved" && !window.MallardsAppAccount.isSaved(it.id)) return false;
+      }
       return true;
     });
   }
@@ -341,6 +362,7 @@
     lrReaderFile.textContent = item.rel_path;
     lrReaderSize.textContent = `${item.shelf} · ${item.size_label}`;
     lrOpenTabBtn.href = item.url;
+    syncReadsEngageButtons();
 
     const isTextLike = item.category === "markdown" || item.category === "text";
     lrTextControls.classList.toggle("hidden", !isTextLike);
@@ -442,6 +464,8 @@
     lrSearchInput.value = "";
     activeCatFilter = "all";
     activeShelfFilter = "all";
+    lrLibFilter = "all";
+    document.querySelectorAll("[data-lr-lib]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-lr-lib") === "all"));
     closeReader();
     loadReads("");
   });
@@ -534,6 +558,48 @@
     const q = params.get("q") || "";
     const readId = params.get("r") || "";
     if (q) lrSearchInput.value = q;
+
+    document.querySelectorAll("[data-lr-lib]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        lrLibFilter = btn.getAttribute("data-lr-lib") || "all";
+        document.querySelectorAll("[data-lr-lib]").forEach((b) => b.classList.toggle("active", b === btn));
+        if (lrData) {
+          renderGrid();
+          if (currentItem) renderAside();
+        }
+      });
+    });
+    document.getElementById("lrLikeBtn")?.addEventListener("click", async () => {
+      if (!currentItem || !window.MallardsAppAccount) return;
+      await window.MallardsAppAccount.toggle("like", currentItem.id);
+      syncReadsEngageButtons();
+      if (lrData) {
+        renderGrid();
+        renderAside();
+      }
+    });
+    document.getElementById("lrSaveBtn")?.addEventListener("click", async () => {
+      if (!currentItem || !window.MallardsAppAccount) return;
+      await window.MallardsAppAccount.toggle("save", currentItem.id);
+      syncReadsEngageButtons();
+      if (lrData) {
+        renderGrid();
+        renderAside();
+      }
+    });
+    if (window.MallardsAppAccount) {
+      await window.MallardsAppAccount.init({
+        appName: "littlereads",
+        appLabel: "Little Reads",
+        onChange: () => {
+          syncReadsEngageButtons();
+          if (lrData) {
+            renderGrid();
+            if (currentItem) renderAside();
+          }
+        },
+      });
+    }
 
     await loadReads(q);
     if (readId && lrData) {
