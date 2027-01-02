@@ -1,7 +1,8 @@
 # Offline Mallards
 
 An offline, Google-style search engine, multi-tab workspace, and media hub that indexes local HTML folders, Kiwix `.zim` archives, videos, audio, documents, and offline maps in one place—complete with **DuckTube**, **DuckAudios**, **Little Reads**, **DuckMaps**, **Offline Profiles & DuckMail**, an optional **Offline Translator**, Google-style inline tools, customizable URL-style shortcuts, and optional **Ollama AI Mode**.
-<img width="1679" height="914" alt="Screenshot 2026-12-29 001519" src="https://github.com/user-attachments/assets/54e2001c-4752-4bd5-97b3-ba7856bd0d80" />
+<img width="1679" height="913" alt="Screenshot 2027-01-02 011349" src="https://github.com/user-attachments/assets/9d32abc3-0ace-4d61-8b09-ddbc72361d63" />
+
 > **Windows users:** Download **`OfflineMallards-Setup.exe`** from the [Releases page](https://github.com/wowboyweeduck/offline-mallards/releases) — no Python or `kiwix-serve` installation required!
 
 ## Still in development!
