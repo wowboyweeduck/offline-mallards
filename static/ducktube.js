@@ -77,6 +77,9 @@
     }
 
     if (isAdv && resOrder.length) {
+      if (activeResFilter !== "all" && !resOrder.includes(activeResFilter)) {
+        activeResFilter = "all";
+      }
       dtResChips.classList.remove("hidden");
       dtStorageBar.classList.remove("hidden");
 
@@ -513,6 +516,12 @@
       const found = dtData.videos.find((v) => v.id === vidId);
       if (found) openVideo(found);
     }
+  }
+
+  if (window.self !== window.top && window.parent) {
+    try {
+      window.parent.postMessage({ type: "mallards-tab-update", title: "DuckTube", icon: "🎬" }, window.location.origin);
+    } catch (_) {}
   }
 
   init();

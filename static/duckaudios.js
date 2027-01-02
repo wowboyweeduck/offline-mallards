@@ -199,13 +199,14 @@
       }
       return;
     }
+    let ctx = null;
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) {
         visualizerFailed = true;
         return;
       }
-      const ctx = new AudioCtx();
+      ctx = new AudioCtx();
       const nextAnalyser = ctx.createAnalyser();
       nextAnalyser.fftSize = 64;
       nextAnalyser.smoothingTimeConstant = 0.8;
@@ -217,8 +218,9 @@
       mediaSource = src;
       freqData = new Uint8Array(nextAnalyser.frequencyBinCount);
     } catch {
-      if (audioCtx) {
-        audioCtx.close().catch(() => {});
+      const toClose = audioCtx || ctx;
+      if (toClose) {
+        toClose.close().catch(() => {});
       }
       audioCtx = null;
       analyser = null;
@@ -595,13 +597,13 @@
   }
 
   function playNext(fromEnded = false) {
-    const queue = getQueue();
-    if (!queue.length) return;
     if (fromEnded && repeatMode === "one" && currentTrackId) {
       tnAudio.currentTime = 0;
       safePlay();
       return;
     }
+    const queue = getQueue();
+    if (!queue.length) return;
     if (shuffleOn && queue.length > 1) {
       const candidates = queue.filter((t) => t.id !== currentTrackId);
       const pick = candidates[Math.floor(Math.random() * candidates.length)];
@@ -961,16 +963,28 @@
     applyFilters();
     renderTrackList();
   });
-  if (window.MallardsAppAccount) {
-    window.MallardsAppAccount.init({
-      appName: "duckaudios",
-      appLabel: "DuckAudios",
-      onChange: () => {
-        syncAudioEngageButtons();
-        applyFilters();
-        renderTrackList();
-      },
-    });
+  if (window.self !== window.top && window.parent) {
+    try {
+      window.parent.postMessage({ type: "mallards-tab-update", title: "DuckAudios", icon: "🎵" }, window.location.origin);
+    } catch (_) {}
   }
-  loadLibrary();
+
+  (async function initAudioApp() {
+    let libraryLoaded = false;
+    if (window.MallardsAppAccount) {
+      await window.MallardsAppAccount.init({
+        appName: "duckaudios",
+        appLabel: "DuckAudios",
+        onChange: () => {
+          syncAudioEngageButtons();
+          if (libraryLoaded) {
+            applyFilters();
+            renderTrackList();
+          }
+        },
+      });
+    }
+    await loadLibrary();
+    libraryLoaded = true;
+  })();
 })();

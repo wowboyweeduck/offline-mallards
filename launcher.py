@@ -38,9 +38,12 @@ def _resolve_data_dir_early() -> Path:
     return Path(__file__).resolve().parent
 
 
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _probe_health_early(port: int, timeout: float = 0.5) -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as resp:
+        with _LOOPBACK_OPENER.open(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as resp:
             if resp.status != 200:
                 return False
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
@@ -82,13 +85,16 @@ om_server = None
 
 
 def _open_data_folder(folder: Path) -> None:
-    folder.mkdir(parents=True, exist_ok=True)
-    if sys.platform == "win32":
-        os.startfile(str(folder))  # type: ignore[attr-defined]
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(folder)])
-    else:
-        subprocess.Popen(["xdg-open", str(folder)])
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        if sys.platform == "win32":
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(folder)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+    except OSError:
+        pass
 
 
 def _create_tray_image():
@@ -154,7 +160,7 @@ def _open_when_ready(url: str, stop_event: threading.Event, timeout: float = 8.0
     deadline = time.monotonic() + timeout
     while not stop_event.is_set() and time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(health_url, timeout=0.5) as resp:
+            with _LOOPBACK_OPENER.open(health_url, timeout=0.5) as resp:
                 if resp.status == 200:
                     break
         except Exception:
@@ -207,7 +213,7 @@ def _run_with_tray(httpd: om_server.ThreadingHTTPServer, url: str, port: int) ->
         stop_event.set()
         _clear_running_port(port)
         try:
-            om_server.APP._stop_kiwix()
+            om_server.APP.shutdown()
         finally:
             if server_thread.is_alive():
                 httpd.shutdown()
@@ -233,7 +239,7 @@ def _run_without_tray(httpd: om_server.ThreadingHTTPServer, url: str, port: int)
         stop_event.set()
         _clear_running_port(port)
         try:
-            om_server.APP._stop_kiwix()
+            om_server.APP.shutdown()
         finally:
             httpd.server_close()
 

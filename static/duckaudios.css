@@ -20,6 +20,7 @@
 }
 
 html[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #111317;
   --surface: #1b1f26;
   --surface-2: #262c36;
@@ -134,6 +135,7 @@ body {
 
 .tn-search-form input {
   flex: 1;
+  min-width: 0;
   border: none;
   outline: none;
   background: transparent;
@@ -271,6 +273,10 @@ body {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
+}
+
+html[data-theme="dark"] .tn-chip.active {
+  color: #111317;
 }
 
 .tn-album-wrap {
@@ -675,6 +681,10 @@ body {
 .tn-track-row.active .tn-track-num {
   background: var(--accent);
   color: #fff;
+}
+
+html[data-theme="dark"] .tn-track-row.active .tn-track-num {
+  color: #111317;
 }
 
 .tn-track-num img {

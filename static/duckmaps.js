@@ -358,8 +358,29 @@
 
   function drawTiles(mapObj) {
     if (!mapObj || mapObj.is_vector) return;
+    const minZ = Number.isFinite(mapObj.minzoom) ? mapObj.minzoom : 0;
+    const maxZ = Number.isFinite(mapObj.maxzoom) ? mapObj.maxzoom : MAX_ZOOM;
+    if (viewZoom < minZ - 2) {
+      ctx.save();
+      ctx.fillStyle = "rgba(15, 23, 42, 0.65)";
+      const msg = `Zoom in to z${minZ}+ to view "${mapObj.title}" tiles`;
+      ctx.font = "600 13px system-ui, -apple-system, sans-serif";
+      const tw = ctx.measureText(msg).width;
+      const bw = tw + 24;
+      const bh = 32;
+      ctx.beginPath();
+      ctx.roundRect((width - bw) / 2, height - 92, bw, bh, 999);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(msg, width / 2, height - 76);
+      ctx.restore();
+      return;
+    }
+
     const targetZ = Math.max(0, Math.min(MAX_ZOOM, Math.round(viewZoom)));
-    const tileZ = Math.max(mapObj.minzoom, Math.min(mapObj.maxzoom, targetZ));
+    const tileZ = Math.max(minZ, Math.min(maxZ, targetZ));
     const scale = Math.pow(2, viewZoom - tileZ);
     const drawSize = TILE_SIZE * scale;
     const numTiles = Math.pow(2, tileZ);
@@ -368,10 +389,33 @@
     const halfW = width / (2 * scale);
     const halfH = height / (2 * scale);
 
-    const startX = Math.floor((centerWorld.x - halfW) / TILE_SIZE);
-    const endX = Math.floor((centerWorld.x + halfW) / TILE_SIZE);
-    const startY = Math.max(0, Math.floor((centerWorld.y - halfH) / TILE_SIZE));
-    const endY = Math.min(numTiles - 1, Math.floor((centerWorld.y + halfH) / TILE_SIZE));
+    let startX = Math.floor((centerWorld.x - halfW) / TILE_SIZE);
+    let endX = Math.floor((centerWorld.x + halfW) / TILE_SIZE);
+    let startY = Math.max(0, Math.floor((centerWorld.y - halfH) / TILE_SIZE));
+    let endY = Math.min(numTiles - 1, Math.floor((centerWorld.y + halfH) / TILE_SIZE));
+
+    // Clamp to map bounds if known to avoid requesting out-of-bounds tiles
+    if (Array.isArray(mapObj.bounds) && mapObj.bounds.length === 4) {
+      const [w, s, e, n] = mapObj.bounds;
+      const pNW = latLonToWorld(n, w, tileZ);
+      const pSE = latLonToWorld(s, e, tileZ);
+      const bMinX = Math.floor(Math.min(pNW.x, pSE.x) / TILE_SIZE);
+      const bMaxX = Math.floor(Math.max(pNW.x, pSE.x) / TILE_SIZE);
+      const bMinY = Math.max(0, Math.floor(Math.min(pNW.y, pSE.y) / TILE_SIZE));
+      const bMaxY = Math.min(numTiles - 1, Math.floor(Math.max(pNW.y, pSE.y) / TILE_SIZE));
+      startY = Math.max(startY, bMinY);
+      endY = Math.min(endY, bMaxY);
+      if (endX - startX < numTiles) {
+        startX = Math.max(startX, bMinX);
+        endX = Math.min(endX, bMaxX);
+      }
+    }
+
+    // Hard safety cap so extreme zoom/viewport combinations can never freeze the browser
+    const MAX_TILES_PER_FRAME = 144;
+    if ((endX - startX + 1) * (endY - startY + 1) > MAX_TILES_PER_FRAME) {
+      return;
+    }
 
     ctx.imageSmoothingEnabled = true;
 
@@ -559,8 +603,11 @@
     }
   }
 
+  let lastMapQuery = "";
+
   // ---- Data Loading ----
   async function loadMaps(query = "") {
+    lastMapQuery = (query || "").trim();
     const reqId = ++mapsReqId;
     try {
       const url = query ? `/api/maps?q=${encodeURIComponent(query)}` : "/api/maps";
@@ -583,17 +630,20 @@
       dmVectorNote.classList.toggle("hidden", !hasVector);
 
       const hasRaster = maps.some((m) => !m.is_vector);
-      dmSetupCard.classList.toggle("hidden", hasRaster || setupDismissed);
+      if (!lastMapQuery) {
+        dmSetupCard.classList.toggle("hidden", hasRaster || setupDismissed);
+      }
 
       renderMapList();
       if (!activeMap && hasRaster) {
         const firstRaster = maps.find((m) => !m.is_vector);
-        if (firstRaster) selectMap(firstRaster, false);
+        if (firstRaster) selectMap(firstRaster, (firstRaster.minzoom ?? 0) > viewZoom + 2);
       } else if (activeMap && !query) {
         const still = maps.find((m) => m.id === activeMap.id);
         activeMap = still || null;
         if (!activeMap && hasRaster) {
-          selectMap(maps.find((m) => !m.is_vector), false);
+          const nextRaster = maps.find((m) => !m.is_vector);
+          selectMap(nextRaster, (nextRaster.minzoom ?? 0) > viewZoom + 2);
         } else if (!activeMap) {
           dmAttribLabel.classList.add("hidden");
         }
@@ -621,7 +671,9 @@
 
   function renderMapList() {
     if (!maps.length) {
-      dmMapList.innerHTML = `<div class="dm-empty-list">No maps found in <strong>${escapeHtml(mapsDir)}</strong>.<br>Add <code>.mbtiles</code> or <code>{z}/{x}/{y}.png</code> folders and press ↻.</div>`;
+      dmMapList.innerHTML = lastMapQuery
+        ? `<div class="dm-empty-list">No maps match <strong>${escapeHtml(lastMapQuery)}</strong>.</div>`
+        : `<div class="dm-empty-list">No maps found in <strong>${escapeHtml(mapsDir)}</strong>.<br>Add <code>.mbtiles</code> or <code>{z}/{x}/{y}.png</code> folders and press ↻.</div>`;
       return;
     }
     dmMapList.innerHTML = maps
@@ -1120,6 +1172,12 @@
         selectPin(foundPin, true);
       }
     }
+  }
+
+  if (window.self !== window.top && window.parent) {
+    try {
+      window.parent.postMessage({ type: "mallards-tab-update", title: "DuckMaps", icon: "🗺️" }, window.location.origin);
+    } catch (_) {}
   }
 
   init();

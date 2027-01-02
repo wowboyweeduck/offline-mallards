@@ -91,7 +91,34 @@
       btn.appendChild(closeBtn);
       tabList.appendChild(btn);
     });
+    const activeEl = tabList.querySelector(".tab-item.active");
+    if (activeEl && typeof activeEl.scrollIntoView === "function") {
+      activeEl.scrollIntoView({ inline: "nearest", block: "nearest" });
+    }
   }
+
+  function broadcastToTabFrames(msg) {
+    if (isEmbeddedTab) return;
+    tabsState.forEach((t) => {
+      if (t.frameEl && t.frameEl.contentWindow) {
+        try {
+          t.frameEl.contentWindow.postMessage(msg, window.location.origin);
+        } catch {
+          // Ignore sandboxed/cross-origin iframes
+        }
+      }
+    });
+  }
+
+  [tabBar, bookmarksBar].forEach((bar) => {
+    if (!bar) return;
+    bar.addEventListener("wheel", (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && bar.scrollWidth > bar.clientWidth) {
+        e.preventDefault();
+        bar.scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
+  });
 
   let viewerWasOpenOnPrimary = false;
 
@@ -103,7 +130,6 @@
     if (prevWasPrimary && !target.isPrimary && viewerOverlay && !viewerOverlay.classList.contains("hidden")) {
       viewerWasOpenOnPrimary = true;
       viewerOverlay.classList.add("hidden");
-      document.body.style.overflow = "";
     }
     activeTabId = tabId;
     if (target.isPrimary) {
@@ -115,9 +141,12 @@
         viewerOverlay.classList.remove("hidden");
         document.body.style.overflow = "hidden";
         viewerWasOpenOnPrimary = false;
+      } else {
+        document.body.style.overflow = "";
       }
     } else {
       if (tabFramesHost) tabFramesHost.classList.remove("hidden");
+      document.body.style.overflow = "hidden";
       tabsState.forEach((t) => {
         if (t.frameEl) {
           t.frameEl.classList.toggle("hidden", t.id !== tabId);
@@ -292,8 +321,34 @@
 
   if (!isEmbeddedTab) {
     window.addEventListener("message", (e) => {
-      if (e.origin === window.location.origin && e.data?.type === "om-bookmarks-updated") {
+      if (e.origin !== window.location.origin || !e.data) return;
+      if (e.data.type === "om-bookmarks-updated") {
+        loadBookmarks().then(() => broadcastToTabFrames({ type: "om-bookmarks-updated" }));
+      } else if (e.data.type === "om-profile-updated") {
+        refreshAfterProfileChange();
+      } else if (e.data.type === "om-open-new-tab" && e.data.url) {
+        openNewTab(e.data.url, e.data.title || "New Tab", e.data.icon || "🌐", e.data.opts || {});
+      }
+    });
+  } else {
+    window.addEventListener("message", (e) => {
+      if (e.origin !== window.location.origin || !e.data) return;
+      if (e.data.type === "om-theme-updated" && (e.data.theme === "dark" || e.data.theme === "light")) {
+        applyTheme(e.data.theme, true);
+      } else if (e.data.type === "om-wallpaper-updated" && e.data.config) {
+        if (appState && appState.config) {
+          Object.assign(appState.config, e.data.config);
+        }
+        updateWallpaperPreview();
+        applyHomeWallpaper();
+        syncColorControls();
+      } else if (e.data.type === "om-bookmarks-updated") {
         loadBookmarks();
+      } else if (e.data.type === "om-profile-updated") {
+        loadConfig();
+        loadBookmarks();
+        hideHistoryDropdown(homeHistoryDropdown);
+        hideHistoryDropdown(headerHistoryDropdown);
       }
     });
   }
@@ -316,6 +371,8 @@
         syncViewerBookmarkStar();
         if (isEmbeddedTab && window.parent) {
           window.parent.postMessage({ type: "om-bookmarks-updated" }, window.location.origin);
+        } else {
+          broadcastToTabFrames({ type: "om-bookmarks-updated" });
         }
         showToast(data.bookmarked ? "Bookmarked! Right-click it on the bar to Add to Favorites." : "Removed from bookmarks.");
       } catch {
@@ -329,10 +386,22 @@
       hideBookmarkContextMenu();
     }
   });
+  window.addEventListener("blur", hideBookmarkContextMenu);
 
   function openNewTab(url = "/", title = "New Tab", icon = "🦆", opts = {}) {
     if (isEmbeddedTab) {
-      if (opts.fallbackViewer) {
+      if (window.parent && window.parent !== window) {
+        try {
+          window.parent.postMessage(
+            { type: "om-open-new-tab", url, title, icon, opts },
+            window.location.origin
+          );
+          return;
+        } catch {
+          // Fallback below
+        }
+      }
+      if (opts.fallbackViewer || url.startsWith("/html/") || url.startsWith("/reads/")) {
         openInViewer(url, title);
       } else {
         window.location.href = url;
@@ -382,6 +451,16 @@
     if (tabsState.length === 1) {
       if (tab.isPrimary) {
         navRequestId += 1;
+        cancelResultsLoader();
+        clearActiveToolIntervals();
+        if (aiAbortController) {
+          aiAbortController.abort();
+          aiAbortController = null;
+        }
+        viewerWasOpenOnPrimary = false;
+        if (viewerOverlay) viewerOverlay.classList.add("hidden");
+        if (viewerFrame) viewerFrame.src = "about:blank";
+        document.body.style.overflow = "";
         setAiModeActive(false);
         history.pushState({}, "", "/");
         showView("home");
@@ -403,6 +482,12 @@
     if (tab.isPrimary) {
       primaryTabActiveInRoster = false;
       viewerWasOpenOnPrimary = false;
+      cancelResultsLoader();
+      clearActiveToolIntervals();
+      if (aiAbortController) {
+        aiAbortController.abort();
+        aiAbortController = null;
+      }
       if (viewerOverlay) viewerOverlay.classList.add("hidden");
       if (viewerFrame) viewerFrame.src = "about:blank";
       document.body.style.overflow = "";
@@ -591,12 +676,15 @@
     showToast._timer = setTimeout(() => toastEl.classList.add("hidden"), 2600);
   }
 
-  function applyTheme(theme) {
+  function applyTheme(theme, fromBroadcast = false) {
     const t = theme === "dark" ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", t);
     themeQuickIcon.textContent = t === "dark" ? "☀️" : "🌙";
     themeLightBtn.classList.toggle("active", t === "light");
     themeDarkBtn.classList.toggle("active", t === "dark");
+    if (!fromBroadcast && !isEmbeddedTab) {
+      broadcastToTabFrames({ type: "om-theme-updated", theme: t });
+    }
   }
 
   function escapeHtml(str) {
@@ -687,6 +775,15 @@
       updateWallpaperPreview();
       applyHomeWallpaper();
       syncColorControls();
+      broadcastToTabFrames({
+        type: "om-wallpaper-updated",
+        config: {
+          home_bg_mode: data.config.home_bg_mode,
+          home_bg_color: data.config.home_bg_color,
+          home_wallpaper_url: data.config.home_wallpaper_url,
+          home_wallpaper_dim: data.config.home_wallpaper_dim,
+        },
+      });
       if (toastMsg) showToast(toastMsg);
     } catch {
       showToast("Could not update home background.");
@@ -849,6 +946,28 @@
       wikiPickerList.innerHTML = "";
     }
 
+    const prepareShortcutResultsView = () => {
+      cancelResultsLoader();
+      clearActiveToolIntervals();
+      if (resultsAutocorrectHost) {
+        resultsAutocorrectHost.innerHTML = "";
+        resultsAutocorrectHost.classList.add("hidden");
+      }
+      if (translatorCardHost) {
+        translatorCardHost.innerHTML = "";
+        translatorCardHost.classList.add("hidden");
+      }
+      if (toolCardHost) {
+        toolCardHost.innerHTML = "";
+        toolCardHost.classList.add("hidden");
+      }
+      if (resultsContent) {
+        resultsContent.style.opacity = "1";
+        resultsContent.classList.remove("hidden");
+      }
+      showView("results");
+    };
+
     let data;
     try {
       const res = await fetch(`/api/resolve?input=${encodeURIComponent(q)}`);
@@ -861,7 +980,7 @@
         wikiPickerSub.textContent = "Server request failed.";
         wikiPickerList.innerHTML = `<div class="empty-state"><p>Could not reach the server (${escapeHtml(err.message || err)}). Please try again.</p></div>`;
       } else {
-        showView("results");
+        prepareShortcutResultsView();
         resultsMeta.textContent = `Shortcut: ${q}`;
         resultsList.innerHTML = `<div class="empty-state"><p>Could not resolve shortcut (${escapeHtml(err.message || err)}).</p></div>`;
       }
@@ -878,7 +997,7 @@
 
     if (data.type === "watch_not_found") {
       const wExt = getShortcutExts().watch;
-      showView("results");
+      prepareShortcutResultsView();
       resultsMeta.textContent = `Shortcut: ${data.raw}`;
       resultsList.innerHTML = `
         <div class="empty-state">
@@ -892,7 +1011,7 @@
 
     if (data.type === "read_not_found") {
       const rExt = getShortcutExts().read;
-      showView("results");
+      prepareShortcutResultsView();
       resultsMeta.textContent = `Shortcut: ${data.raw}`;
       resultsList.innerHTML = `
         <div class="empty-state">
@@ -906,7 +1025,7 @@
 
     if (data.type === "map_not_found") {
       const mExt = getShortcutExts().map;
-      showView("results");
+      prepareShortcutResultsView();
       resultsMeta.textContent = `Shortcut: ${data.raw}`;
       resultsList.innerHTML = `
         <div class="empty-state">
@@ -920,7 +1039,7 @@
 
     if (data.type === "listen_not_found") {
       const lExt = getShortcutExts().listen;
-      showView("results");
+      prepareShortcutResultsView();
       resultsMeta.textContent = `Shortcut: ${data.raw}`;
       resultsList.innerHTML = `
         <div class="empty-state">
@@ -934,7 +1053,7 @@
 
     if (data.type === "html_not_found") {
       const hExt = getShortcutExts().html;
-      showView("results");
+      prepareShortcutResultsView();
       resultsMeta.textContent = `Shortcut: ${data.raw}`;
       resultsList.innerHTML = `
         <div class="empty-state">
@@ -1350,17 +1469,17 @@
     closeLists();
 
     let htmlStr = out.join("\n");
-    codeBlocks.forEach((block, i) => {
-      htmlStr = htmlStr.replace(`@@CODEBLOCK_${i}@@`, () => block);
-    });
-    mathBlocks.forEach((block, i) => {
-      htmlStr = htmlStr.replace(`@@MATHBLOCK_${i}@@`, () => block);
+    inlineCodes.forEach((codeHtml, i) => {
+      htmlStr = htmlStr.replace(`@@INLINECODE_${i}@@`, () => codeHtml);
     });
     inlineMaths.forEach((expr, i) => {
       htmlStr = htmlStr.replace(`@@MATHINLINE_${i}@@`, () => expr);
     });
-    inlineCodes.forEach((codeHtml, i) => {
-      htmlStr = htmlStr.replace(`@@INLINECODE_${i}@@`, () => codeHtml);
+    mathBlocks.forEach((block, i) => {
+      htmlStr = htmlStr.replace(`@@MATHBLOCK_${i}@@`, () => block);
+    });
+    codeBlocks.forEach((block, i) => {
+      htmlStr = htmlStr.replace(`@@CODEBLOCK_${i}@@`, () => block);
     });
     return htmlStr;
   }
@@ -2082,7 +2201,7 @@
         (data.total_raw > data.total_grouped ? ` · ${data.total_raw - data.total_grouped} same-name duplicate${data.total_raw - data.total_grouped === 1 ? "" : "s"} grouped` : "");
 
       resultsList.innerHTML = "";
-      const translatorShown = await renderTranslatorCardIfMatched(effectiveQuery);
+      const translatorShown = await renderTranslatorCardIfMatched(effectiveQuery, reqId);
       if (reqId !== navRequestId) return;
       const toolShown = renderToolCardIfMatched(effectiveQuery);
       if (data.kiwix_error) {
@@ -2519,13 +2638,20 @@
     });
   }
 
+  const historyDebounceTimers = new WeakMap();
+  let historyDropdownSeq = 0;
+
   function hideHistoryDropdown(dropdown) {
     if (!dropdown) return;
+    historyDropdownSeq += 1;
+    const t = historyDebounceTimers.get(dropdown);
+    if (t) {
+      clearTimeout(t);
+      historyDebounceTimers.delete(dropdown);
+    }
     dropdown.classList.add("hidden");
     dropdown.innerHTML = "";
   }
-
-  let historyDropdownSeq = 0;
 
   async function showHistoryDropdown(inputEl, dropdownEl) {
     if (!inputEl || !dropdownEl) return;
@@ -2601,11 +2727,15 @@
 
   function bindSearchHistoryInput(inputEl, dropdownEl) {
     if (!inputEl || !dropdownEl) return;
-    let timer = null;
     inputEl.addEventListener("focus", () => showHistoryDropdown(inputEl, dropdownEl));
     inputEl.addEventListener("input", () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => showHistoryDropdown(inputEl, dropdownEl), 80);
+      const prev = historyDebounceTimers.get(dropdownEl);
+      if (prev) clearTimeout(prev);
+      const t = setTimeout(() => {
+        historyDebounceTimers.delete(dropdownEl);
+        showHistoryDropdown(inputEl, dropdownEl);
+      }, 80);
+      historyDebounceTimers.set(dropdownEl, t);
     });
     inputEl.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
@@ -3024,8 +3154,16 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (!wallpaperPopover.classList.contains("hidden")) {
+      if (bookmarkContextMenu && !bookmarkContextMenu.classList.contains("hidden")) {
+        hideBookmarkContextMenu();
+      } else if (!wallpaperPopover.classList.contains("hidden")) {
         wallpaperPopover.classList.add("hidden");
+      } else if (duckmailModal && !duckmailModal.classList.contains("hidden")) {
+        duckmailModal.classList.add("hidden");
+      } else if (profileModal && !profileModal.classList.contains("hidden")) {
+        profileModal.classList.add("hidden");
+      } else if (utilityModal && !utilityModal.classList.contains("hidden")) {
+        closeUtilityModal();
       } else if (advisorModal && !advisorModal.classList.contains("hidden")) {
         closeAdvisorModal();
       } else if (!settingsModal.classList.contains("hidden")) {
@@ -3095,7 +3233,7 @@
     if (!link) return;
     const href = link.getAttribute("href");
     if (!href || href === "#") return;
-    if ((e.metaKey || e.ctrlKey) && !isEmbeddedTab) {
+    if (e.metaKey || e.ctrlKey) {
       e.preventDefault();
       const label = (link.textContent || "").trim() || href;
       openNewTab(href, label, "🌐");
@@ -3107,7 +3245,7 @@
   });
 
   document.addEventListener("auxclick", (e) => {
-    if (e.button !== 1 || isEmbeddedTab) return;
+    if (e.button !== 1) return;
     const link = e.target.closest("a.result-title, a.picker-card, a.browse-card, a.ai-source-card, a.ai-cite");
     if (!link) return;
     const href = link.getAttribute("href");
@@ -3584,6 +3722,8 @@
     }
   }
 
+  const translatorBusyLangs = new Map();
+
   function renderTranslatorPacksUI(status) {
     if (!status || !translatorPacksList) return;
     if (translatorStorageBadge) {
@@ -3591,6 +3731,7 @@
     }
     translatorPacksList.innerHTML = "";
     for (const pack of status.packs || []) {
+      const busyAction = translatorBusyLangs.get(pack.code);
       const row = document.createElement("div");
       row.className = "translator-pack-row";
       row.innerHTML = `
@@ -3606,9 +3747,14 @@
         </div>
       `;
       const btn = row.querySelector(".translator-pack-btn");
+      if (busyAction) {
+        btn.disabled = true;
+        btn.textContent = busyAction === "download" ? "Downloading..." : "Removing...";
+      }
       btn.addEventListener("click", async () => {
         const action = btn.dataset.action;
         const lang = btn.dataset.lang;
+        translatorBusyLangs.set(lang, action);
         btn.disabled = true;
         btn.textContent = action === "download" ? "Downloading..." : "Removing...";
         try {
@@ -3620,15 +3766,21 @@
           });
           const data = await res.json();
           if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+          translatorBusyLangs.delete(lang);
           translatorStatusCache = data.status;
           translatorInstance = null;
           translatorEnginePromise = null;
           renderTranslatorPacksUI(data.status);
           showToast(action === "download" ? `Downloaded ${pack.name} pack.` : `Removed ${pack.name} pack.`);
         } catch (err) {
+          translatorBusyLangs.delete(lang);
           showToast(`Translator error: ${err.message || err}`);
-          btn.disabled = false;
-          btn.textContent = action === "download" ? "Download" : "Remove";
+          if (translatorStatusCache) {
+            renderTranslatorPacksUI(translatorStatusCache);
+          } else {
+            btn.disabled = false;
+            btn.textContent = action === "download" ? "Download" : "Remove";
+          }
         }
       });
       translatorPacksList.appendChild(row);
@@ -3681,13 +3833,14 @@
     return translatorEnginePromise;
   }
 
-  async function renderTranslatorCardIfMatched(query) {
+  async function renderTranslatorCardIfMatched(query, reqId = undefined) {
     if (!translatorCardHost || !appState?.config?.translator_enabled) return false;
     const parsed = parseTranslatorQuery(query);
     if (!parsed) return false;
 
     const status = await loadTranslatorStatus();
     if (!status) return false;
+    if (reqId !== undefined && reqId !== navRequestId) return false;
 
     const langs = status.installed_languages || [];
     translatorCardHost.classList.remove("hidden");
@@ -3775,6 +3928,8 @@
     let translateSeq = 0;
 
     async function runTranslate() {
+      const seq = ++translateSeq;
+      clearTimeout(debounceTimer);
       const text = srcInput.value;
       if (charCount) charCount.textContent = `${text.length} chars`;
       if (!text.trim()) {
@@ -3789,7 +3944,6 @@
         statusMeta.textContent = "Same language";
         return;
       }
-      const seq = ++translateSeq;
       statusMeta.textContent = "Translating...";
       try {
         const translator = await getBergamotTranslator();
@@ -3819,6 +3973,8 @@
       runTranslate();
     });
     clearBtn.addEventListener("click", () => {
+      translateSeq += 1;
+      clearTimeout(debounceTimer);
       srcInput.value = "";
       outBox.textContent = "";
       if (charCount) charCount.textContent = "0 chars";
@@ -3845,17 +4001,33 @@
   const utilityModal = $("utilityModal");
   const utilityModalTitle = $("utilityModalTitle");
   const utilityModalBody = $("utilityModalBody");
+  let utilityModalSeq = 0;
+  let activePaperFlush = null;
 
   function openUtilityModal(title, bodyHtml) {
-    if (!utilityModal || !utilityModalTitle || !utilityModalBody) return;
+    if (!utilityModal || !utilityModalTitle || !utilityModalBody) return 0;
+    if (typeof activePaperFlush === "function") {
+      activePaperFlush();
+      activePaperFlush = null;
+    }
+    utilityModalSeq += 1;
     utilityModalTitle.textContent = title;
     utilityModalBody.innerHTML = bodyHtml;
     utilityModal.classList.remove("hidden");
+    return utilityModalSeq;
   }
 
   function closeUtilityModal() {
+    if (typeof activePaperFlush === "function") {
+      activePaperFlush();
+      activePaperFlush = null;
+    }
+    utilityModalSeq += 1;
     if (utilityModal) utilityModal.classList.add("hidden");
   }
+  window.addEventListener("beforeunload", () => {
+    if (typeof activePaperFlush === "function") activePaperFlush();
+  });
 
   if ($("closeUtilityModalBtn")) $("closeUtilityModalBtn").addEventListener("click", closeUtilityModal);
   if ($("utilityModalDoneBtn")) $("utilityModalDoneBtn").addEventListener("click", closeUtilityModal);
@@ -3958,18 +4130,32 @@
       );
       const ta = $("duckiePapersInput");
       const stats = $("duckiePapersStats");
+      const targetProfId = unlockedProf ? unlockedProf.id : null;
       let saveTimer = null;
+      let pendingVal = null;
+      const flushPaper = () => {
+        if (!saveTimer) return;
+        clearTimeout(saveTimer);
+        saveTimer = null;
+        if (pendingVal === null || !targetProfId) return;
+        const curProf = appState?.profile?.unlocked ? appState.profile.active_profile : null;
+        if (!curProf || curProf.id !== targetProfId) return;
+        const valToSave = pendingVal;
+        pendingVal = null;
+        fetch("/api/profiles/update", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ duckie_papers: valToSave }),
+          keepalive: true,
+        }).catch(() => {});
+      };
+      activePaperFlush = flushPaper;
       const persistPaper = (val) => {
         if (unlockedProf) {
           unlockedProf.duckie_papers = val;
+          pendingVal = val;
           clearTimeout(saveTimer);
-          saveTimer = setTimeout(() => {
-            fetch("/api/profiles/update", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ duckie_papers: val }),
-            }).catch(() => {});
-          }, 300);
+          saveTimer = setTimeout(flushPaper, 300);
         } else {
           localStorage.setItem("duckie_papers_note", val);
         }
@@ -4006,10 +4192,11 @@
   if ($("moreStorageBtn")) {
     $("moreStorageBtn").addEventListener("click", async () => {
       closeTopMenu();
-      openUtilityModal("💾 Storage Breakdown", `<p class="setting-help">Scanning libraries...</p>`);
+      const seq = openUtilityModal("💾 Storage Breakdown", `<p class="setting-help">Scanning libraries...</p>`);
       try {
         const res = await fetch("/api/storage");
         const data = await res.json();
+        if (seq !== utilityModalSeq) return;
         const total = Math.max(1, data.total_bytes || 1);
         const rowsHtml = (data.items || [])
           .map((item) => {
@@ -4030,6 +4217,7 @@
           <div class="storage-list">${rowsHtml}</div>
         `;
       } catch {
+        if (seq !== utilityModalSeq) return;
         utilityModalBody.innerHTML = `<p class="setting-help">Could not load storage breakdown.</p>`;
       }
     });
@@ -4038,10 +4226,11 @@
   if ($("moreLibreOfficeBtn")) {
     $("moreLibreOfficeBtn").addEventListener("click", async () => {
       closeTopMenu();
-      openUtilityModal("📄 LibreOffice", `<p class="setting-help">Checking for LibreOffice on this PC...</p>`);
+      const seq = openUtilityModal("📄 LibreOffice", `<p class="setting-help">Checking for LibreOffice on this PC...</p>`);
       try {
         const res = await fetch("/api/libreoffice/status");
         const data = await res.json();
+        if (seq !== utilityModalSeq) return;
         if (!data.installed) {
           utilityModalBody.innerHTML = `
             <p class="setting-help"><strong>LibreOffice was not detected on this PC.</strong></p>
@@ -4071,6 +4260,7 @@
           });
         });
       } catch {
+        if (seq !== utilityModalSeq) return;
         utilityModalBody.innerHTML = `<p class="setting-help">Could not check LibreOffice status.</p>`;
       }
     });
@@ -4133,10 +4323,11 @@
     `;
   }
 
-  function bindToolsFooter(container) {
+  function bindToolsFooter(container, currentTool = null) {
     container.querySelectorAll("[data-switch-tool]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const next = btn.dataset.switchTool;
+        if (currentTool && next === currentTool) return;
         renderToolCard(next);
       });
     });
@@ -4173,8 +4364,8 @@
     s = s
       .replace(/\bpi\b/g, "Math.PI")
       .replace(/\be\b/g, "Math.E")
-      .replace(/\bln\(/g, "Math.log(")
       .replace(/\blog\(/g, "Math.log10(")
+      .replace(/\bln\(/g, "Math.log(")
       .replace(/\b(sin|cos|tan|asin|acos|atan|sqrt|abs|exp|floor|ceil|round)\(/g, "Math.$1(");
     // Disambiguate unary +/- before exponentiation (e.g. -x**2, -x**2**3, -sin(cos(x))**2)
     const wrapUnaryExp = (src) => {
@@ -4288,11 +4479,44 @@
         return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
       };
 
+      const clearTimerTicker = () => {
+        if (activeTimerInterval) {
+          clearInterval(activeTimerInterval);
+          activeTimerInterval = null;
+        }
+      };
+      const clearSwTicker = () => {
+        if (activeStopwatchInterval) {
+          clearInterval(activeStopwatchInterval);
+          activeStopwatchInterval = null;
+        }
+      };
+      const ensureTimerTicker = () => {
+        clearTimerTicker();
+        if (!timerRunning) return;
+        activeTimerInterval = setInterval(() => {
+          timerRemainingMs = Math.max(0, timerEndAt - Date.now());
+          const d = $("timerDisplay");
+          if (d) d.textContent = fmtTimer(timerRemainingMs);
+          if (timerRemainingMs <= 0) {
+            timerRunning = false;
+            clearTimerTicker();
+            const sb = $("tmStartBtn");
+            if (sb) sb.textContent = "Start";
+            playTimerChime();
+            showToast("Timer finished!");
+          }
+        }, 200);
+      };
+
       const render = () => {
-        clearActiveToolIntervals();
+        clearSwTicker();
         if (timerRunning) {
           timerRemainingMs = Math.max(0, timerEndAt - Date.now());
-          if (timerRemainingMs <= 0) timerRunning = false;
+          if (timerRemainingMs <= 0) {
+            timerRunning = false;
+            clearTimerTicker();
+          }
         }
         if (swRunning) {
           swElapsedMs = Date.now() - swStartAt;
@@ -4336,13 +4560,18 @@
             ${renderToolsFooterHtml(mode)}
           </div>
         `;
-        bindToolsFooter(toolCardHost);
+        bindToolsFooter(toolCardHost, mode);
         toolCardHost.querySelectorAll("[data-tm]").forEach((b) => {
           b.addEventListener("click", () => {
+            if (b.dataset.tm === mode) return;
             mode = b.dataset.tm;
             render();
           });
         });
+
+        if (timerRunning) {
+          ensureTimerTicker();
+        }
 
         if (mode === "timer") {
           const disp = $("timerDisplay");
@@ -4351,23 +4580,6 @@
           const sEl = $("tmS");
           const startBtn = $("tmStartBtn");
           const resetBtn = $("tmResetBtn");
-          const startTimerTicker = () => {
-            clearActiveToolIntervals();
-            activeTimerInterval = setInterval(() => {
-              timerRemainingMs = Math.max(0, timerEndAt - Date.now());
-              disp.textContent = fmtTimer(timerRemainingMs);
-              if (timerRemainingMs <= 0) {
-                timerRunning = false;
-                clearActiveToolIntervals();
-                startBtn.textContent = "Start";
-                playTimerChime();
-                showToast("Timer finished!");
-              }
-            }, 200);
-          };
-          if (timerRunning) {
-            startTimerTicker();
-          }
           const readInputsMs = () => {
             const h = Math.max(0, Number(hEl.value) || 0);
             const m = Math.max(0, Number(mEl.value) || 0);
@@ -4385,7 +4597,7 @@
             b.addEventListener("click", () => {
               const sec = Number(b.dataset.sec) || 60;
               timerRunning = false;
-              clearActiveToolIntervals();
+              clearTimerTicker();
               hEl.value = "0";
               mEl.value = String(Math.floor(sec / 60));
               sEl.value = String(sec % 60);
@@ -4399,7 +4611,7 @@
             if (timerRunning) {
               timerRemainingMs = Math.max(0, timerEndAt - Date.now());
               timerRunning = false;
-              clearActiveToolIntervals();
+              clearTimerTicker();
               startBtn.textContent = "Start";
             } else {
               if (timerRemainingMs <= 0) timerRemainingMs = readInputsMs();
@@ -4407,12 +4619,12 @@
               timerEndAt = Date.now() + timerRemainingMs;
               timerRunning = true;
               startBtn.textContent = "Pause";
-              startTimerTicker();
+              ensureTimerTicker();
             }
           });
           resetBtn.addEventListener("click", () => {
             timerRunning = false;
-            clearActiveToolIntervals();
+            clearTimerTicker();
             timerRemainingMs = readInputsMs();
             disp.textContent = fmtTimer(timerRemainingMs);
             startBtn.textContent = "Start";
@@ -4424,7 +4636,7 @@
           const resetBtn = $("swResetBtn");
           const lapsEl = $("swLaps");
           const startSwTicker = () => {
-            clearActiveToolIntervals();
+            clearSwTicker();
             activeStopwatchInterval = setInterval(() => {
               swElapsedMs = Date.now() - swStartAt;
               disp.textContent = fmtSw(swElapsedMs);
@@ -4437,7 +4649,7 @@
             if (swRunning) {
               swElapsedMs = Date.now() - swStartAt;
               swRunning = false;
-              clearActiveToolIntervals();
+              clearSwTicker();
               startBtn.textContent = "Start";
             } else {
               swStartAt = Date.now() - swElapsedMs;
@@ -4453,7 +4665,7 @@
           });
           resetBtn.addEventListener("click", () => {
             swRunning = false;
-            clearActiveToolIntervals();
+            clearSwTicker();
             swElapsedMs = 0;
             laps.length = 0;
             disp.textContent = fmtSw(0);
@@ -4596,7 +4808,7 @@
             ${renderToolsFooterHtml("calc")}
           </div>
         `;
-        bindToolsFooter(toolCardHost);
+        bindToolsFooter(toolCardHost, "calc");
         toolCardHost.querySelectorAll("[data-cm]").forEach((b) => {
           b.addEventListener("click", () => {
             calcMode = b.dataset.cm;
@@ -4635,6 +4847,7 @@
             }
             outEl.textContent = resultText;
           };
+          exprIn.addEventListener("input", () => { expr = exprIn.value; });
           exprIn.addEventListener("keydown", (e) => { if (e.key === "Enter") evaluate(); });
           toolCardHost.querySelectorAll(".calc-key").forEach((btn) => {
             btn.addEventListener("click", () => {
@@ -4679,14 +4892,28 @@
           ${renderToolsFooterHtml("random")}
         </div>
       `;
-      bindToolsFooter(toolCardHost);
+      bindToolsFooter(toolCardHost, "random");
       const gen = () => {
-        const a = Math.trunc(Number($("rngMin").value));
-        const b = Math.trunc(Number($("rngMax").value));
-        if (!Number.isFinite(a) || !Number.isFinite(b)) return;
+        const minRaw = $("rngMin").value.trim();
+        const maxRaw = $("rngMax").value.trim();
+        if (!minRaw || !maxRaw) {
+          $("rngOut").textContent = "Enter both Min and Max";
+          return;
+        }
+        const a = Math.trunc(Number(minRaw));
+        const b = Math.trunc(Number(maxRaw));
+        if (!Number.isFinite(a) || !Number.isFinite(b)) {
+          $("rngOut").textContent = "Invalid range";
+          return;
+        }
         const lo = Math.min(a, b);
         const hi = Math.max(a, b);
-        const pick = Math.floor(Math.random() * (hi - lo + 1)) + lo;
+        const span = hi - lo + 1;
+        if (!Number.isFinite(span)) {
+          $("rngOut").textContent = "Range too large";
+          return;
+        }
+        const pick = Math.floor(Math.random() * span) + lo;
         $("rngOut").textContent = String(pick);
       };
       $("rngGenBtn").addEventListener("click", gen);
@@ -4773,6 +5000,7 @@
     await loadBookmarks();
     hideHistoryDropdown(homeHistoryDropdown);
     hideHistoryDropdown(headerHistoryDropdown);
+    broadcastToTabFrames({ type: "om-profile-updated" });
   }
 
   function openUnlockModal(lockedProfile) {
@@ -5200,6 +5428,8 @@
     profileModal.classList.remove("hidden");
   }
 
+  let duckmailReqSeq = 0;
+
   async function openDuckmailModal(activeView = "inbox", selectedMsgId = null) {
     if (!duckmailModal || !duckmailModalBody) return;
     if (!appState?.profile?.unlocked) {
@@ -5207,11 +5437,13 @@
       openProfileModal();
       return;
     }
+    const reqSeq = ++duckmailReqSeq;
     duckmailModal.classList.remove("hidden");
     duckmailModalBody.innerHTML = `<p class="setting-help">Loading DuckMail...</p>`;
     try {
       const res = await fetch("/api/mail");
       const data = await res.json();
+      if (reqSeq !== duckmailReqSeq || duckmailModal.classList.contains("hidden")) return;
       if (!data.ok) {
         duckmailModalBody.innerHTML = `<p class="setting-help">Unlock a profile to view DuckMail.</p>`;
         return;
@@ -5351,7 +5583,17 @@
     });
   }
   if ($("closeProfileModalBtn")) $("closeProfileModalBtn").addEventListener("click", () => profileModal?.classList.add("hidden"));
+  if (profileModal) {
+    profileModal.addEventListener("click", (e) => {
+      if (e.target === profileModal) profileModal.classList.add("hidden");
+    });
+  }
   if ($("closeDuckmailModalBtn")) $("closeDuckmailModalBtn").addEventListener("click", () => duckmailModal?.classList.add("hidden"));
+  if (duckmailModal) {
+    duckmailModal.addEventListener("click", (e) => {
+      if (e.target === duckmailModal) duckmailModal.classList.add("hidden");
+    });
+  }
   if ($("duckmailNavBtn")) {
     $("duckmailNavBtn").addEventListener("click", () => {
       closeTopMenu();

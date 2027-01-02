@@ -957,6 +957,9 @@ class KiwixSearchParser(HTMLParser):
                 self._current["snippet"] = snippet
                 self.results.append(self._current)
             self._in_li = False
+            self._in_link = False
+            self._in_snippet = False
+            self._snippet_depth = 0
             self._current = {}
 
         if self._in_results and tag == "div":
@@ -1250,6 +1253,7 @@ class SpellCorrector:
     }
 
     def __init__(self, wordlist_path: Path, ignored_path: Path | None = None) -> None:
+        self._lock = threading.RLock()
         self._base_words: dict[str, int] = {}
         self._words: dict[str, int] = {}
         self._ignored_path = ignored_path
@@ -1270,36 +1274,37 @@ class SpellCorrector:
             }
 
     def add_ignored_words(self, words: list[str]) -> list[str]:
-        added: list[str] = []
-        for raw in words:
-            if not isinstance(raw, str):
-                continue
-            w = raw.strip().lower()
-            if not w or not w.isalpha() or len(w) > 64:
-                continue
-            if w not in self._ignored_words:
-                self._ignored_words.add(w)
-                added.append(w)
-        if added and self._ignored_path is not None:
-            # Cap stored list so it stays tiny
-            items = sorted(self._ignored_words)[-5000:]
-            self._ignored_words = set(items)
-            self._ignored_path.parent.mkdir(parents=True, exist_ok=True)
-            payload = json.dumps(items, indent=2)
-            fd, tmp_name = tempfile.mkstemp(
-                prefix=".autocorrect_ignored.", suffix=".tmp", dir=str(self._ignored_path.parent)
-            )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(payload)
-                os.replace(tmp_name, self._ignored_path)
-            except Exception:
+        with self._lock:
+            added: list[str] = []
+            for raw in words:
+                if not isinstance(raw, str):
+                    continue
+                w = raw.strip().lower()
+                if not w or not w.isalpha() or len(w) > 64:
+                    continue
+                if w not in self._ignored_words:
+                    self._ignored_words.add(w)
+                    added.append(w)
+            if added and self._ignored_path is not None:
+                # Cap stored list so it stays tiny
+                items = sorted(self._ignored_words)[-5000:]
+                self._ignored_words = set(items)
+                self._ignored_path.parent.mkdir(parents=True, exist_ok=True)
+                payload = json.dumps(items, indent=2)
+                fd, tmp_name = tempfile.mkstemp(
+                    prefix=".autocorrect_ignored.", suffix=".tmp", dir=str(self._ignored_path.parent)
+                )
                 try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
-        return added
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        f.write(payload)
+                    os.replace(tmp_name, self._ignored_path)
+                except Exception:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    raise
+            return added
 
     def _load_base(self, path: Path) -> None:
         if not path.is_file():
@@ -1522,10 +1527,14 @@ class SpellCorrector:
         }
 
 
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 class DuckSearchApp:
     def __init__(self, auto_start_kiwix: bool = False) -> None:
         self.lock = threading.RLock()
         self._translator_lock = threading.Lock()
+        self._shutting_down: bool = False
         self.kiwix_proc: subprocess.Popen[bytes] | None = None
         self.kiwix_books: dict[str, dict[str, str]] = {}  # zim_filename -> {content_id, title, summary}
         self.kiwix_error: str = ""
@@ -1999,45 +2008,56 @@ class DuckSearchApp:
         return self.get_public_state()
 
     def pick_lucky_item(self) -> dict[str, Any]:
+        with self.lock:
+            enabled_map = {
+                str(s.get("id") or ""): bool(s.get("enabled", True))
+                for s in self.config.get("sources", [])
+                if isinstance(s, dict)
+            }
         candidates: list[dict[str, str]] = []
-        for app_item in self.discover_html_apps():
-            candidates.append({
-                "title": app_item.get("name", "HTML App"),
-                "url": app_item.get("url", "/"),
-                "type": "Local HTML App",
-            })
-        for v in self.discover_videos("").get("videos", []):
-            vid_id = v.get("id") or v.get("name") or ""
-            if vid_id:
+        if enabled_map.get("local_html", True):
+            for app_item in self.discover_html_apps():
                 candidates.append({
-                    "title": v.get("title") or v.get("name") or "DuckTube Video",
-                    "url": f"/ducktube?v={urllib.parse.quote(str(vid_id))}",
-                    "type": "DuckTube",
+                    "title": app_item.get("name", "HTML App"),
+                    "url": app_item.get("url", "/"),
+                    "type": "Local HTML App",
                 })
-        for r in self.discover_reads("").get("items", []):
-            rid = r.get("id") or ""
-            if rid:
-                candidates.append({
-                    "title": r.get("title") or r.get("name") or "Little Reads",
-                    "url": f"/littlereads?r={urllib.parse.quote(str(rid))}",
-                    "type": "Little Reads",
-                })
-        for a in self.discover_audio("").get("tracks", []):
-            aid = a.get("id") or ""
-            if aid:
-                candidates.append({
-                    "title": a.get("title") or a.get("name") or "DuckAudios",
-                    "url": f"/duckaudios?t={urllib.parse.quote(str(aid))}",
-                    "type": "DuckAudios",
-                })
-        for m in self.discover_maps("").get("maps", []):
-            mid = m.get("id") or ""
-            if mid:
-                candidates.append({
-                    "title": m.get("title") or m.get("name") or "DuckMaps",
-                    "url": f"/maps?m={urllib.parse.quote(str(mid))}",
-                    "type": "DuckMaps",
-                })
+        if enabled_map.get("ducktube", True):
+            for v in self.discover_videos("").get("videos", []):
+                vid_id = v.get("id") or v.get("name") or ""
+                if vid_id:
+                    candidates.append({
+                        "title": v.get("title") or v.get("name") or "DuckTube Video",
+                        "url": f"/ducktube?v={urllib.parse.quote(str(vid_id))}",
+                        "type": "DuckTube",
+                    })
+        if enabled_map.get("littlereads", True):
+            for r in self.discover_reads("").get("items", []):
+                rid = r.get("id") or ""
+                if rid:
+                    candidates.append({
+                        "title": r.get("title") or r.get("name") or "Little Reads",
+                        "url": f"/littlereads?r={urllib.parse.quote(str(rid))}",
+                        "type": "Little Reads",
+                    })
+        if enabled_map.get("duckaudios", True):
+            for a in self.discover_audio("").get("tracks", []):
+                aid = a.get("id") or ""
+                if aid:
+                    candidates.append({
+                        "title": a.get("title") or a.get("name") or "DuckAudios",
+                        "url": f"/duckaudios?t={urllib.parse.quote(str(aid))}",
+                        "type": "DuckAudios",
+                    })
+        if enabled_map.get("duckmaps", True):
+            for m in self.discover_maps("").get("maps", []):
+                mid = m.get("id") or ""
+                if mid:
+                    candidates.append({
+                        "title": m.get("title") or m.get("name") or "DuckMaps",
+                        "url": f"/maps?m={urllib.parse.quote(str(mid))}",
+                        "type": "DuckMaps",
+                    })
         if not candidates:
             return {"ok": False, "error": "No local apps, videos, books, audio, or maps found yet."}
         return {"ok": True, "item": random.choice(candidates)}
@@ -2092,6 +2112,14 @@ class DuckSearchApp:
                 Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "LibreOffice" / "program" / "soffice.exe",
             ]
             for cand in candidates:
+                if cand.is_file():
+                    return str(cand)
+        elif sys.platform == "darwin":
+            mac_candidates = [
+                Path("/Applications/LibreOffice.app/Contents/MacOS/soffice"),
+                Path.home() / "Applications" / "LibreOffice.app" / "Contents" / "MacOS" / "soffice",
+            ]
+            for cand in mac_candidates:
                 if cand.is_file():
                     return str(cand)
         return None
@@ -2393,12 +2421,12 @@ class DuckSearchApp:
             return None
 
         zoom_dirs.sort(key=lambda t: t[0])
-        min_z = zoom_dirs[0][0]
-        max_z = zoom_dirs[-1][0]
+        min_z: int | None = None
+        max_z: int | None = None
         tile_count = 0
         total_bytes = 0
         detected_format = ""
-        sample_z = min_z
+        sample_z: int | None = None
         min_x = max_x = min_y = max_y = None
         has_tiles = False
         newest_mtime = 0.0
@@ -2419,6 +2447,10 @@ class DuckSearchApp:
                             continue
                         y_val = int(f.stem)
                         has_tiles = True
+                        if min_z is None:
+                            min_z = z
+                            sample_z = z
+                        max_z = z
                         tile_count += 1
                         if not detected_format:
                             detected_format = ext.lstrip(".").replace("jpeg", "jpg")
@@ -2437,7 +2469,7 @@ class DuckSearchApp:
                 except OSError:
                     continue
 
-        if not has_tiles:
+        if not has_tiles or min_z is None or max_z is None or sample_z is None:
             return None
 
         bounds: list[float] | None = None
@@ -2941,16 +2973,17 @@ class DuckSearchApp:
         with self.lock:
             self._ducktube_folder_map = folder_map
 
-        # Pre-index root thumbnails in simple mode (or as fallback)
+        # Pre-index root thumbnails only when "_root" is mapped (simple mode)
         root_thumbs: dict[str, str] = {}
-        try:
-            if vids_dir.is_dir():
-                for child in vids_dir.iterdir():
-                    if child.is_file() and child.suffix.lower() in THUMB_EXTS:
-                        tkey = normalize_title(child.stem) or child.stem.lower()
-                        root_thumbs[tkey] = "/media/_root/" + urllib.parse.quote(child.name)
-        except OSError:
-            pass
+        if "_root" in folder_map:
+            try:
+                if vids_dir.is_dir():
+                    for child in vids_dir.iterdir():
+                        if child.is_file() and child.suffix.lower() in THUMB_EXTS:
+                            tkey = normalize_title(child.stem) or child.stem.lower()
+                            root_thumbs[tkey] = "/media/_root/" + urllib.parse.quote(child.name)
+            except OSError:
+                pass
 
         used_ids: set[str] = set()
         for bucket_id, res, res_dir in scan_buckets:
@@ -3217,11 +3250,14 @@ class DuckSearchApp:
             zims = self.discover_zim_files()
             zim_map = {z["filename"]: z for z in zims}
 
-            existing_sources = self.config.get("sources", [])
+            raw_sources = self.config.get("sources")
+            existing_sources = raw_sources if isinstance(raw_sources, list) else []
             new_sources: list[dict[str, Any]] = []
             seen_ids: set[str] = set()
 
             for src in existing_sources:
+                if not isinstance(src, dict):
+                    continue
                 sid = src.get("id", "")
                 if sid == "local_html" and src.get("type") == "html":
                     new_sources.append(
@@ -3402,6 +3438,11 @@ class DuckSearchApp:
             name="kiwix-resync",
         ).start()
 
+    def shutdown(self) -> None:
+        with self.lock:
+            self._shutting_down = True
+            self._stop_kiwix()
+
     def _stop_kiwix(self) -> None:
         with self.lock:
             if self.kiwix_proc and self.kiwix_proc.poll() is None:
@@ -3420,16 +3461,12 @@ class DuckSearchApp:
 
     def _ensure_kiwix_running(self, force: bool = False) -> None:
         with self.lock:
-            kiwix_bin = find_kiwix_serve()
-            if not kiwix_bin:
-                self._stop_kiwix()
-                self.kiwix_error = "kiwix-serve is not installed or bundled. Install kiwix-tools (kiwix-serve.exe) or use the Offline Mallards installer."
+            if self._shutting_down:
                 return
-
             kiwix_dir = resolve_dir(self.config["kiwix_dir"])
             enabled_zims: list[str] = []
             for src in self.config.get("sources", []):
-                if src.get("type") == "zim" and src.get("enabled", True):
+                if isinstance(src, dict) and src.get("type") == "zim" and src.get("enabled", True):
                     p = kiwix_dir / src["filename"]
                     if p.is_file():
                         enabled_zims.append(str(p))
@@ -3439,15 +3476,23 @@ class DuckSearchApp:
             except (TypeError, ValueError):
                 kport_int = 8081
             key = (kport_int, tuple(sorted(enabled_zims)))
+            if not enabled_zims:
+                self._stop_kiwix()
+                self.kiwix_error = ""
+                self.kiwix_running_key = key
+                return
+
+            kiwix_bin = find_kiwix_serve()
+            if not kiwix_bin:
+                self._stop_kiwix()
+                self.kiwix_error = "kiwix-serve is not installed or bundled. Install kiwix-tools (kiwix-serve.exe) or use the Offline Mallards installer."
+                return
+
             if not force and key == self.kiwix_running_key and self.kiwix_proc and self.kiwix_proc.poll() is None:
                 return
 
             self._stop_kiwix()
             self.kiwix_error = ""
-
-            if not enabled_zims:
-                self.kiwix_running_key = key
-                return
 
             port = str(kport_int)
             cmd = [
@@ -3512,7 +3557,7 @@ class DuckSearchApp:
                         self.kiwix_error = err or "kiwix-serve exited unexpectedly."
                 return
             try:
-                with urllib.request.urlopen(catalog_url, timeout=1.0) as resp:
+                with _LOOPBACK_OPENER.open(catalog_url, timeout=1.0) as resp:
                     xml_bytes = resp.read()
                 with self.lock:
                     if self.kiwix_proc is proc:
@@ -3603,7 +3648,7 @@ class DuckSearchApp:
 
         catalog_url = f"http://127.0.0.1:{port}/catalog/v2/entries"
         try:
-            with urllib.request.urlopen(catalog_url, timeout=1.5) as resp:
+            with _LOOPBACK_OPENER.open(catalog_url, timeout=1.5) as resp:
                 xml_bytes = resp.read()
         except Exception:
             return
@@ -3815,9 +3860,9 @@ class DuckSearchApp:
         if pfp_type == "emoji":
             pfp_value = (pfp_value or "🦆")[:16]
         if pfp_type == "image":
-            if not pfp_value.startswith("/profile-avatars/") or len(pfp_value) > 256 or ".." in pfp_value:
-                pfp_type = "default"
-                pfp_value = ""
+            # New profiles cannot adopt arbitrary pre-existing avatar files; upload via /api/profiles/avatar after creation
+            pfp_type = "default"
+            pfp_value = ""
 
         username, domain = email.split("@", 1)
         if not display_name:
@@ -3922,11 +3967,48 @@ class DuckSearchApp:
             self._save_profiles_data()
             return {"ok": True, "profile_state": self._get_profile_state_unlocked()}
 
+    def _avatar_is_referenced(self, fname: str, exclude_pid: str | None = None) -> bool:
+        target_url = f"/profile-avatars/{fname}"
+        data = self._load_profiles_data()
+        for p in data.get("profiles", []):
+            if exclude_pid and p.get("id") == exclude_pid:
+                continue
+            if p.get("pfp_type") == "image" and str(p.get("pfp_value") or "") == target_url:
+                return True
+        return False
+
+    def _unlink_avatar_if_unused(self, old_pfp: str, keep_fname: str = "", exclude_pid: str | None = None) -> None:
+        if not old_pfp.startswith("/profile-avatars/"):
+            return
+        old_name = old_pfp[len("/profile-avatars/") :]
+        if not old_name or old_name == keep_fname:
+            return
+        if self._avatar_is_referenced(old_name, exclude_pid=exclude_pid):
+            return
+        try:
+            old_path = (PROFILE_AVATARS_DIR / old_name).resolve()
+            old_path.relative_to(PROFILE_AVATARS_DIR.resolve())
+            if old_path.is_file():
+                old_path.unlink()
+        except (ValueError, OSError):
+            pass
+
     def update_profile(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
             prof = self._get_unlocked_profile()
             if prof is None:
                 raise ValueError("Unlock a profile first.")
+            new_pw_hash: str | None = None
+            if payload.get("new_password"):
+                cur_pw = str(payload.get("current_password") or "")
+                new_pw = str(payload.get("new_password") or "")
+                if not self._verify_password(cur_pw, str(prof.get("password_hash") or "")):
+                    raise ValueError("Current password is incorrect.")
+                if len(new_pw) < 3:
+                    raise ValueError("New password must be at least 3 characters.")
+                new_pw_hash = self._hash_password(new_pw)
+
+            old_pfp = str(prof.get("pfp_value") or "") if prof.get("pfp_type") == "image" else ""
             if "display_name" in payload and isinstance(payload["display_name"], str):
                 dn = payload["display_name"].strip()
                 if dn:
@@ -3941,22 +4023,19 @@ class DuckSearchApp:
                 if ptype == "emoji":
                     pval = (pval or "🦆")[:16]
                 if ptype == "image":
-                    if not pval.startswith("/profile-avatars/") or len(pval) > 256 or ".." in pval:
+                    prefix = f"/profile-avatars/{prof['id']}_"
+                    if not pval.startswith(prefix) or len(pval) > 256 or ".." in pval or "/" in pval[len("/profile-avatars/") :]:
                         ptype = "default"
                         pval = ""
                 prof["pfp_type"] = ptype
                 prof["pfp_value"] = pval
             if "duckie_papers" in payload and isinstance(payload["duckie_papers"], str):
                 prof["duckie_papers"] = payload["duckie_papers"][:100000]
-            if payload.get("new_password"):
-                cur_pw = str(payload.get("current_password") or "")
-                new_pw = str(payload.get("new_password") or "")
-                if not self._verify_password(cur_pw, str(prof.get("password_hash") or "")):
-                    raise ValueError("Current password is incorrect.")
-                if len(new_pw) < 3:
-                    raise ValueError("New password must be at least 3 characters.")
-                prof["password_hash"] = self._hash_password(new_pw)
+            if new_pw_hash is not None:
+                prof["password_hash"] = new_pw_hash
             self._save_profiles_data()
+            if old_pfp and (prof.get("pfp_type") != "image" or prof.get("pfp_value") != old_pfp):
+                self._unlink_avatar_if_unused(old_pfp)
             return {"ok": True, "profile_state": self._get_profile_state_unlocked()}
 
     def save_profile_avatar_data_url(self, data_url: str) -> dict[str, Any]:
@@ -3980,16 +4059,7 @@ class DuckSearchApp:
             prof["pfp_type"] = "image"
             prof["pfp_value"] = url
             self._save_profiles_data()
-            if old_pfp.startswith("/profile-avatars/"):
-                old_name = old_pfp[len("/profile-avatars/") :]
-                if old_name and old_name != fname:
-                    try:
-                        old_path = (PROFILE_AVATARS_DIR / old_name).resolve()
-                        old_path.relative_to(PROFILE_AVATARS_DIR.resolve())
-                        if old_path.is_file():
-                            old_path.unlink()
-                    except (ValueError, OSError):
-                        pass
+            self._unlink_avatar_if_unused(old_pfp, keep_fname=fname)
             return {"ok": True, "url": url, "profile_state": self._get_profile_state_unlocked()}
 
     def app_login(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -4577,8 +4647,6 @@ class DuckSearchApp:
             return {"items": items}
 
     def _search_favorite_bookmarks(self, query: str) -> list[dict[str, Any]]:
-        if self.is_profile_locked():
-            return []
         q_lower = query.strip().lower()
         if not q_lower:
             return []
@@ -4586,6 +4654,8 @@ class DuckSearchApp:
         tokens = [t for t in re.split(r"\s+", q_lower) if t]
         matches: list[dict[str, Any]] = []
         with self.lock:
+            if self.is_profile_locked():
+                return []
             items = list(self._load_bookmarks())
         for it in items:
             if not it.get("favorite"):
@@ -4676,70 +4746,78 @@ class DuckSearchApp:
                     raise ValueError("Search history retention days must be between 1 and 3650.")
                 validated_history_days = days_val
 
-            if active_prof is not None:
-                prof_settings = active_prof.get("settings") or {}
-                for k in PROFILE_SETTING_KEYS:
-                    if k in prof_settings:
-                        self.config[k] = prof_settings[k]
+            config_rollback = json.loads(json.dumps(self.config))
+            try:
+                if active_prof is not None:
+                    prof_settings = active_prof.get("settings") or {}
+                    for k in PROFILE_SETTING_KEYS:
+                        if k in prof_settings:
+                            self.config[k] = prof_settings[k]
 
-            old_kiwix_dir = self.config.get("kiwix_dir")
-            old_enabled = [
-                s.get("filename")
-                for s in self.config.get("sources", [])
-                if s.get("type") == "zim" and s.get("enabled")
-            ]
+                old_kiwix_dir = self.config.get("kiwix_dir")
+                old_enabled = [
+                    s.get("filename")
+                    for s in self.config.get("sources", [])
+                    if s.get("type") == "zim" and s.get("enabled")
+                ]
 
-            dir_defaults = {
-                "kiwix_dir": DEFAULT_KIWIX_DIR,
-                "html_dir": DEFAULT_HTML_DIR,
-                "vids_dir": DEFAULT_VIDS_DIR,
-                "reads_dir": DEFAULT_READS_DIR,
-                "maps_dir": DEFAULT_MAPS_DIR,
-                "audio_dir": DEFAULT_AUDIO_DIR,
-                "translator_dir": DEFAULT_TRANSLATOR_DIR,
-            }
-            for key in ("kiwix_dir", "html_dir", "vids_dir", "reads_dir", "maps_dir", "audio_dir", "translator_dir", "theme", "duplicate_label"):
-                if key in payload and isinstance(payload[key], str):
-                    val = payload[key].strip()
-                    if key == "theme" and val not in ("light", "dark"):
-                        continue
-                    if key == "duplicate_label" and not val:
-                        val = "Show other results with same name"
-                    if key in dir_defaults and not val:
-                        val = dir_defaults[key]
-                    self.config[key] = val
-
-            if "ducktube_mode" in payload and payload["ducktube_mode"] in ("simple", "advanced"):
-                self.config["ducktube_mode"] = payload["ducktube_mode"]
-
-            if "ducktube_folders" in payload and isinstance(payload["ducktube_folders"], list):
-                cleaned_folders: list[dict[str, str]] = []
-                for item in payload["ducktube_folders"]:
-                    if not isinstance(item, dict):
-                        continue
-                    path = str(item.get("path") or "").strip()
-                    label = str(item.get("label") or "").strip()
-                    if not path:
-                        continue
-                    if not label:
-                        label = Path(path).name or "Video"
-                    cleaned_folders.append({"label": label, "path": path})
-                cleaned_folders.sort(key=lambda x: resolution_sort_key(x["label"]))
-                self.config["ducktube_folders"] = cleaned_folders
-
-            if "vids_dir" in payload or "ducktube_mode" in payload or "ducktube_folders" in payload:
-                self.ensure_vids_dirs()
-                self._ducktube_folder_map = {
-                    item["id"]: resolve_dir(item["path"]) for item in self.get_ducktube_folders()
+                dir_defaults = {
+                    "kiwix_dir": DEFAULT_KIWIX_DIR,
+                    "html_dir": DEFAULT_HTML_DIR,
+                    "vids_dir": DEFAULT_VIDS_DIR,
+                    "reads_dir": DEFAULT_READS_DIR,
+                    "maps_dir": DEFAULT_MAPS_DIR,
+                    "audio_dir": DEFAULT_AUDIO_DIR,
+                    "translator_dir": DEFAULT_TRANSLATOR_DIR,
                 }
-            if "reads_dir" in payload:
-                self.ensure_reads_dir()
-            if "maps_dir" in payload:
-                self.ensure_maps_dir()
-                with self.lock:
-                    self._maps_registry = {}
-            if "audio_dir" in payload:
-                self.ensure_audio_dir()
+                for key in ("kiwix_dir", "html_dir", "vids_dir", "reads_dir", "maps_dir", "audio_dir", "translator_dir", "theme", "duplicate_label"):
+                    if key in payload and isinstance(payload[key], str):
+                        val = payload[key].strip()
+                        if key == "theme" and val not in ("light", "dark"):
+                            continue
+                        if key == "duplicate_label" and not val:
+                            val = "Show other results with same name"
+                        if key in dir_defaults and not val:
+                            val = dir_defaults[key]
+                        self.config[key] = val
+
+                if "ducktube_mode" in payload and payload["ducktube_mode"] in ("simple", "advanced"):
+                    self.config["ducktube_mode"] = payload["ducktube_mode"]
+
+                if "ducktube_folders" in payload and isinstance(payload["ducktube_folders"], list):
+                    cleaned_folders: list[dict[str, str]] = []
+                    for item in payload["ducktube_folders"]:
+                        if not isinstance(item, dict):
+                            continue
+                        path = str(item.get("path") or "").strip()
+                        label = str(item.get("label") or "").strip()
+                        if not path:
+                            continue
+                        if not label:
+                            label = Path(path).name or "Video"
+                        cleaned_folders.append({"label": label, "path": path})
+                    cleaned_folders.sort(key=lambda x: resolution_sort_key(x["label"]))
+                    self.config["ducktube_folders"] = cleaned_folders
+
+                if "vids_dir" in payload or "ducktube_mode" in payload or "ducktube_folders" in payload:
+                    vids_root = self.ensure_vids_dirs()
+                    if self.get_ducktube_mode() == "advanced":
+                        self._ducktube_folder_map = {
+                            item["id"]: resolve_dir(item["path"]) for item in self.get_ducktube_folders()
+                        }
+                    else:
+                        self._ducktube_folder_map = {"_root": vids_root}
+                if "reads_dir" in payload:
+                    self.ensure_reads_dir()
+                if "maps_dir" in payload:
+                    self.ensure_maps_dir()
+                    with self.lock:
+                        self._maps_registry = {}
+                if "audio_dir" in payload:
+                    self.ensure_audio_dir()
+            except Exception:
+                self.config = config_rollback
+                raise
 
             if validated_exts is not None:
                 self.config["shortcut_exts"] = validated_exts
@@ -5613,7 +5691,10 @@ class DuckSearchApp:
                     with _open_gen(include_think=True) as resp:
                         data = json.loads(resp.read().decode("utf-8", errors="ignore"))
                 except urllib.error.HTTPError as exc:
-                    err_body = exc.read().decode("utf-8", errors="ignore")
+                    try:
+                        err_body = exc.read().decode("utf-8", errors="ignore")
+                    finally:
+                        exc.close()
                     if exc.code == 400 and "think" in err_body.lower():
                         with _open_gen(include_think=False) as resp:
                             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
@@ -5789,9 +5870,12 @@ class DuckSearchApp:
         prefs = payload.get("prefs") if isinstance(payload.get("prefs"), dict) else {}
         kiwix_plan = payload.get("kiwix_plan") if isinstance(payload.get("kiwix_plan"), dict) else {}
 
-        ram_gb = max(1.0, float(specs.get("ram_gb") or 8.0))
-        vram_gb = max(0.0, float(specs.get("vram_gb") or 0.0))
-        budget_gb = max(0.5, float(kiwix_plan.get("budget_gb") or 20.0))
+        raw_ram = specs.get("ram_gb")
+        ram_gb = max(1.0, float(8.0 if raw_ram is None or raw_ram == "" else raw_ram))
+        raw_vram = specs.get("vram_gb")
+        vram_gb = max(0.0, float(0.0 if raw_vram is None or raw_vram == "" else raw_vram))
+        raw_budget = kiwix_plan.get("budget_gb")
+        budget_gb = max(0.5, float(20.0 if raw_budget is None or raw_budget == "" else raw_budget))
         topics_raw = kiwix_plan.get("topics")
         selected_topics = {
             str(t).strip().lower() for t in (topics_raw if isinstance(topics_raw, list) else []) if str(t).strip()
@@ -6044,7 +6128,7 @@ class DuckSearchApp:
             "query": query,
             "results": grouped_output[:40],
             "elapsed_ms": elapsed_ms,
-            "total_raw": len(raw_results),
+            "total_raw": len(raw_results) + len(fav_results),
             "total_grouped": len(grouped_output),
             "duplicate_label": self.config.get("duplicate_label", "Show other results with same name"),
             "kiwix_error": kiwix_errors[0] if kiwix_errors else "",
@@ -6405,8 +6489,22 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             return
         try:
             if target.is_dir():
-                index = target / "index.html"
+                index = (target / "index.html").resolve()
+                try:
+                    index.relative_to(base_resolved)
+                except ValueError:
+                    self.send_error(403, "Forbidden")
+                    return
                 if index.is_file():
+                    parsed_req = urllib.parse.urlparse(self.path)
+                    if not parsed_req.path.endswith("/"):
+                        redirect_to = parsed_req.path + "/"
+                        if parsed_req.query:
+                            redirect_to += "?" + parsed_req.query
+                        self.send_response(301)
+                        self.send_header("Location", redirect_to)
+                        self.end_headers()
+                        return
                     target = index
                 else:
                     self.send_error(404, "Not found")
@@ -6540,7 +6638,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             self._serve_media_range(
                 reads_dir,
                 rel,
-                sandbox_exts={".html", ".htm", ".svg"},
+                sandbox_exts={".html", ".htm", ".svg", ".xhtml", ".xht", ".xml"},
             )
             return
         if path == "/api/littlereads":
@@ -6635,6 +6733,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             "/api/rescan", "/api/storage", "/api/libreoffice/status",
             "/api/config", "/api/history", "/api/bookmarks",
             "/api/profiles", "/api/apps/engagement", "/api/mail",
+            "/api/maps/pins", "/api/advisor/specs", "/api/ollama/models",
         ) and self._is_blocked_html_referer():
             self._send_json({"error": "Forbidden from this origin."}, status=403)
             return
@@ -6797,12 +6896,16 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
 
         referer = (self.headers.get("Referer") or "").strip()
         if not referer:
-            # Block browser requests that explicitly stripped Referer (e.g. no-referrer from /html/)
-            return bool(self.headers.get("Sec-Fetch-Site") or self.headers.get("Sec-Fetch-Mode"))
+            # Allow same-origin / direct-navigation requests when a privacy browser strips Referer
+            if sec_fetch_site in ("same-origin", "none"):
+                return False
+            return bool(self.headers.get("Sec-Fetch-Mode"))
         try:
             parsed_ref = urllib.parse.urlparse(referer)
             ref_netloc = parsed_ref.netloc.lower()
-            if host_hdr and ref_netloc and ref_netloc != host_hdr:
+            if parsed_ref.scheme not in ("http", "https") or not ref_netloc:
+                return True
+            if host_hdr and ref_netloc != host_hdr:
                 return True
             ref_path = parsed_ref.path
         except Exception:
@@ -6825,7 +6928,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path not in (
-            "/api/profiles/unlock", "/api/profiles/guest", "/api/profiles/create", "/api/profiles/app-login",
+            "/api/profiles/unlock", "/api/profiles/lock", "/api/profiles/guest", "/api/profiles/create", "/api/profiles/app-login",
         ) and APP.is_profile_locked():
             self._send_json({"error": "Profile is locked. Unlock your profile or continue as Guest.", "locked": True}, status=423)
             return
@@ -6961,6 +7064,8 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                 return
             try:
                 self._send_json(APP.recommend_setup(payload))
+            except (ValueError, TypeError) as exc:
+                self._send_json({"error": f"Invalid recommendation input: {exc}"}, status=400)
             except Exception as exc:
                 self._send_json({"error": f"Could not generate recommendations: {exc}"}, status=500)
             return
@@ -7002,7 +7107,7 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
                 return
             try:
                 state = APP.update_config(payload)
-            except ValueError as exc:
+            except (ValueError, OSError) as exc:
                 self._send_json({"error": str(exc)}, status=400)
                 return
             self._send_json(state)
@@ -7212,7 +7317,11 @@ class DuckRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Ollama AI Mode is disabled in Settings."}, status=400)
             return
 
-        model = (payload.get("model") or APP.config.get("ollama_model") or "").strip()
+        raw_model = payload.get("model")
+        if raw_model is not None and not isinstance(raw_model, str):
+            self._send_json({"error": "Model must be a string."}, status=400)
+            return
+        model = (raw_model or str(APP.config.get("ollama_model") or "")).strip()
         if not model:
             self._send_json({"error": "No Ollama model selected. Choose a default model in Settings."}, status=400)
             return
@@ -7541,7 +7650,7 @@ def main(open_browser: bool | None = None) -> None:
     try:
         server.serve_forever()
     finally:
-        APP._stop_kiwix()
+        APP.shutdown()
         server.server_close()
 
 

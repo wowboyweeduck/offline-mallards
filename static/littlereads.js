@@ -608,5 +608,11 @@
     }
   }
 
+  if (window.self !== window.top && window.parent) {
+    try {
+      window.parent.postMessage({ type: "mallards-tab-update", title: "Little Reads", icon: "📖" }, window.location.origin);
+    } catch (_) {}
+  }
+
   init();
 })();

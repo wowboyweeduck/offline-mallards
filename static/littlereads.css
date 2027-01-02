@@ -16,6 +16,7 @@
 }
 
 html[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #111013;
   --surface: #1a191f;
   --surface-2: #24232b;
@@ -119,6 +120,7 @@ html[data-theme="dark"] .lr-book-badge {
 
 .lr-search-form input {
   flex: 1;
+  min-width: 0;
   border: none;
   background: transparent;
   color: var(--text);
@@ -638,6 +640,9 @@ html[data-theme="dark"] .lr-tool-btn.active {
 }
 .lr-prose a {
   color: var(--accent);
+}
+.lr-reader-body.paper-sepia .lr-prose a {
+  color: #92400e;
 }
 .lr-prose img {
   max-width: 100%;

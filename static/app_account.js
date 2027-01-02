@@ -44,7 +44,7 @@
       }
       .ma-login-sub {
         font-size: 13px;
-        color: var(--muted, #6b7280);
+        color: var(--text-muted, var(--muted, #6b7280));
         margin: 0 0 14px 0;
       }
       .ma-btn {
@@ -68,11 +68,15 @@
         color: #fff;
         width: 100%;
       }
+      html[data-theme="dark"] .ma-btn.primary,
+      html[data-theme="dark"] .ma-filter-pill.active {
+        color: #111317;
+      }
       .ma-btn.full { width: 100%; }
       .ma-divider {
         text-align: center;
         font-size: 12px;
-        color: var(--muted, #6b7280);
+        color: var(--text-muted, var(--muted, #6b7280));
         margin: 12px 0;
       }
       .ma-input {
@@ -94,7 +98,7 @@
       }
       .ma-hint {
         font-size: 12px;
-        color: var(--muted, #6b7280);
+        color: var(--text-muted, var(--muted, #6b7280));
         background: var(--surface-2, #f3f4f6);
         padding: 7px 10px;
         border-radius: 8px;
@@ -158,6 +162,17 @@
       this.appName = appName;
       this.appLabel = appLabel || appName;
       this.onChange = typeof onChange === "function" ? onChange : null;
+      if (!this._msgBound) {
+        this._msgBound = true;
+        window.addEventListener("message", (e) => {
+          if (e.origin !== window.location.origin || !e.data) return;
+          if (e.data.type === "om-profile-updated") {
+            this.refresh();
+          } else if (e.data.type === "om-theme-updated" && (e.data.theme === "dark" || e.data.theme === "light")) {
+            document.documentElement.setAttribute("data-theme", e.data.theme);
+          }
+        });
+      }
       await this.refresh();
       if (!this.loggedIn) {
         this.openLoginPrompt();
@@ -192,8 +207,11 @@
     async toggle(action, itemId) {
       if (!itemId) return null;
       if (!this.loggedIn) {
-        this.openLoginPrompt();
-        return null;
+        await this.refresh();
+        if (!this.loggedIn) {
+          this.openLoginPrompt();
+          return null;
+        }
       }
       try {
         const res = await fetch("/api/apps/engagement", {
@@ -275,6 +293,9 @@
           if (data.ok) {
             this._backdrop.classList.add("hidden");
             await this.refresh();
+            if (window.self !== window.top && window.parent) {
+              try { window.parent.postMessage({ type: "om-profile-updated" }, window.location.origin); } catch (_) {}
+            }
             return;
           }
           if (data.needs_unlock) {
@@ -287,13 +308,27 @@
         }
       });
 
+      const emailInputEl = this._backdrop.querySelector("#maEmailInput");
+      const pwWrapEl = this._backdrop.querySelector("#maPwWrap");
+      const pwInputEl = this._backdrop.querySelector("#maPwInput");
+      const pwHintEl = this._backdrop.querySelector("#maPwHint");
+      emailInputEl?.addEventListener("input", () => {
+        if (pwWrapEl) pwWrapEl.style.display = "none";
+        if (pwInputEl) pwInputEl.value = "";
+        if (pwHintEl) {
+          pwHintEl.textContent = "";
+          pwHintEl.style.display = "none";
+        }
+        if (errEl) errEl.style.display = "none";
+      });
+
       this._backdrop.querySelector("#maEmailLoginForm")?.addEventListener("submit", async (e) => {
         e.preventDefault();
         if (errEl) errEl.style.display = "none";
-        const email = this._backdrop.querySelector("#maEmailInput").value.trim();
-        const pwWrap = this._backdrop.querySelector("#maPwWrap");
-        const pwInput = this._backdrop.querySelector("#maPwInput");
-        const pwHint = this._backdrop.querySelector("#maPwHint");
+        const email = emailInputEl ? emailInputEl.value.trim() : "";
+        const pwWrap = pwWrapEl;
+        const pwInput = pwInputEl;
+        const pwHint = pwHintEl;
         try {
           const res = await fetch("/api/profiles/app-login", {
             method: "POST",
@@ -309,6 +344,9 @@
           if (data.ok) {
             this._backdrop.classList.add("hidden");
             await this.refresh();
+            if (window.self !== window.top && window.parent) {
+              try { window.parent.postMessage({ type: "om-profile-updated" }, window.location.origin); } catch (_) {}
+            }
             return;
           }
           if (data.needs_password) {
